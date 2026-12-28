@@ -289,7 +289,7 @@ class Neo4jGraphStore(GraphStoreBase):
         from neo4j.exceptions import Neo4jError
 
         try:
-            with self.client.driver.session() as session:
+            with self.client.driver.session(database=self.client.database) as session:
                 session.run("CALL apoc.schema.assert({}, {})")
                 session.run(
                     "CALL apoc.periodic.iterate('MATCH (n) RETURN n', 'DETACH DELETE n', {batchSize:1000, iterateList:true})"

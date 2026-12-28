@@ -52,6 +52,19 @@ def graph_store(neo4j_module):
     return Neo4jGraphStore(uri="bolt://localhost:7687", user="neo4j", password="pw")
 
 
+class TestReset:
+    def test_resets_only_the_configured_database(self, neo4j_module):
+        from dapr_agents.storage.graphstores.neo4j.base import Neo4jGraphStore
+
+        store = Neo4jGraphStore(
+            uri="bolt://localhost:7687", user="neo4j", password="pw", database="scratch"
+        )
+
+        store.reset()
+
+        store.client.driver.session.assert_called_once_with(database="scratch")
+
+
 class TestAddNodesLabelValidation:
     def test_rejects_label_with_backtick_injection(self, graph_store):
         malicious = Node(
