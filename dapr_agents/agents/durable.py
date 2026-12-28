@@ -3291,8 +3291,11 @@ class DurableAgent(DurableExecutorMixin, AgentBase):
         if not self._orchestration_strategy:
             raise AgentError("No orchestration strategy configured")
 
+        # Agents sign their replies with a name cleaned up for the LLM APIs. Strategies
+        # know agents by the name they are registered under.
+        response = {**payload["response"], "name": payload["action"]["agent"]}
         return self._orchestration_strategy.process_response(
-            ctx, payload["state"], payload["response"]
+            ctx, payload["state"], response
         )
 
     def check_completion(self, ctx: Any, payload: dict) -> bool:
