@@ -20,7 +20,8 @@ class HookContext:
     """all the information available to a hook when a step is about to run."""
 
     step_name: str
-    """name of the tool about to run, or 'llm' for llm calls."""
+    """registered name of the tool about to run, or 'llm' for llm calls. if no tool
+    matches, this is the name the llm asked for."""
 
     step_kind: str
     """'tool' for tool calls, 'llm' for llm calls."""

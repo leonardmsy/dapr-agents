@@ -58,7 +58,7 @@ def delete_old_data(dataset: str) -> str:
 
 
 def before_tool(ctx: HookContext) -> HookDecision:
-    if ctx.step_name == "DeleteOldData":
+    if ctx.step_name == delete_old_data.name:
         return RequireApproval(
             timeout_seconds=120,
             instructions=f"Confirm deletion of dataset: {ctx.payload.get('dataset')}",

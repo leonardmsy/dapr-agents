@@ -3915,6 +3915,7 @@ class DurableAgent(DurableExecutorMixin, AgentBase):
                     assistant_message = result.payload
                     break
 
+        self._use_registered_tool_names(assistant_message)
         # Sanitize agent name to comply with OpenAI's message name requirements
         assistant_message["name"] = sanitize_openai_tool_name(self.name)
         # Lets the next call check that a cached conversation ends with the
@@ -4217,6 +4218,7 @@ class DurableAgent(DurableExecutorMixin, AgentBase):
                     assistant_message = result.payload
                     break
 
+        self._use_registered_tool_names(assistant_message)
         if assistant_message_id:
             assistant_message["id"] = assistant_message_id
         self._save_assistant_message(
@@ -4228,6 +4230,23 @@ class DurableAgent(DurableExecutorMixin, AgentBase):
         # Single save for the entire activity
         self.save_state(instance_id, entry=entry)
         return assistant_message
+
+    def _use_registered_tool_names(self, assistant_message: Dict[str, Any]) -> None:
+        """
+        Rename each tool call in ``assistant_message`` to its tool's registered name.
+
+        Tool lookup ignores case, spaces and underscores, so the model can reach a
+        tool under another spelling, and a ``before_tool_call`` gate on the
+        registered name would miss it. Renaming before the message is recorded
+        gives hooks, approvals and dispatch one name, and leaves runs that already
+        recorded another spelling to replay unchanged. A name that matches no tool
+        is kept.
+        """
+        for tool_call in assistant_message.get("tool_calls") or []:
+            function = tool_call["function"]
+            tool_obj = self.tool_executor.get_tool(function["name"])
+            if tool_obj is not None:
+                function["name"] = tool_obj.name
 
     @staticmethod
     def _history_instance_id(ctx: Any, payload: Dict[str, Any]) -> str:
