@@ -1325,11 +1325,10 @@ class TestDurableAgent:
             "max_iterations_reached"
         )
 
-    @pytest.mark.parametrize("signal", [GeneratorExit, KeyboardInterrupt])
-    def test_agent_workflow_lets_runtime_signals_through(
-        self, basic_durable_agent, mock_workflow_context, signal
+    def test_closing_a_waiting_workflow_does_not_fail_it(
+        self, basic_durable_agent, mock_workflow_context
     ):
-        """Closing a run's generator or interrupting the process doesn't fail the run."""
+        """The runtime closes the generator of a run that it drops from memory."""
         mock_workflow_context.call_activity = Mock(
             side_effect=lambda activity, **_: _activity_method_name(activity)
         )
@@ -1339,8 +1338,7 @@ class TestDurableAgent:
         while next(workflow_gen) != "call_llm":
             pass
 
-        with pytest.raises(signal):
-            workflow_gen.throw(signal)
+        workflow_gen.close()  # raises if the workflow goes on after GeneratorExit
 
     @pytest.mark.parametrize(
         "test_exception, failure",
@@ -1348,6 +1346,7 @@ class TestDurableAgent:
             (RuntimeError("no model"), "failed: no model"),
             (SystemExit(2), "failed: SystemExit: 2"),
             (asyncio.CancelledError("stopped"), "failed: CancelledError: stopped"),
+            (KeyboardInterrupt(), "failed: KeyboardInterrupt: "),
         ],
     )
     def test_agent_workflow_exception_raises_agent_error(

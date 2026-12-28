@@ -1246,8 +1246,7 @@ class DurableAgent(DurableExecutorMixin, AgentBase):
                         f"Agent {self.name} hit max iterations ({self.execution.max_iterations}) without a final response (instance={ctx.instance_id})",
                     )
 
-        except (GeneratorExit, KeyboardInterrupt):
-            # The runtime discards this run's generator, or the process is interrupted.
+        except GeneratorExit:  # the runtime discards this run's generator
             raise
         except BaseException as exc:  # noqa: BLE001
             # Not just Exception: tools that need the workflow context run right here,
@@ -1951,8 +1950,7 @@ class DurableAgent(DurableExecutorMixin, AgentBase):
                         f"Agent {self.name} hit max iterations ({self.execution.max_iterations}) without a final response (instance={ctx.instance_id})",
                     )
 
-        except (GeneratorExit, KeyboardInterrupt):
-            # The runtime discards this run's generator, or the process is interrupted.
+        except GeneratorExit:  # the runtime discards this run's generator
             raise
         except BaseException as exc:  # noqa: BLE001
             # Not just Exception: tools that need the workflow context run right here,

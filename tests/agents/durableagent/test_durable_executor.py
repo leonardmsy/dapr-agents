@@ -1004,8 +1004,12 @@ class TestRunExecutorActivity:
                 _ChildTaskExecutor(asyncio.CancelledError("gone")),
                 "CancelledError: gone",
             ),
+            (
+                _StreamExecutor(error=BaseExceptionGroup("tasks", [SystemExit(2)])),
+                "BaseExceptionGroup: tasks",
+            ),
         ],
-        ids=["exit-in-setup", "exit-in-child-task", "cancelled"],
+        ids=["exit-in-setup", "exit-in-child-task", "cancelled", "exception-group"],
     )
     def test_run_executor_keeps_exits_from_the_worker(self, payload, executor, failure):
         """An escaping SystemExit would stop the worker for every run."""

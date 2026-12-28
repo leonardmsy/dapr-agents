@@ -368,7 +368,7 @@ class DurableExecutorMixin:
 
         Raises:
             AgentError: If the executor is not configured, yields an
-                ``error`` event, raises (also ``SystemExit``), or ends
+                ``error`` event, raises (``SystemExit`` included), or ends
                 without a terminal event.
             WorkflowStateConflictError: For a run on the old path (the new
                 one keeps no state record), if a checkpoint or the final state
@@ -386,10 +386,12 @@ class DurableExecutorMixin:
             if "stream_context" not in payload:  # scheduled by a run on the old path
                 return self._run_asyncio_task(self._consume_executor_legacy(payload))
             return self._run_asyncio_task(self._consume_executor(payload))
-        except (SystemExit, asyncio.CancelledError) as exc:
+        except Exception:
+            raise
+        except BaseException as exc:
             # The event loop re-raises a child task's SystemExit here, past the handlers
-            # inside the coroutine. Escaping, it stops the worker for every run, and a
-            # CancelledError leaves this run waiting forever.
+            # inside the coroutine. Escaping, it stops the worker for every run, and
+            # others (e.g. asyncio.CancelledError) leave this run waiting forever.
             raise AgentError(
                 f"AgentExecutor {type(self.executor).__name__} raised "
                 f"{type(exc).__name__}: {exc}"
