@@ -67,7 +67,10 @@ from dapr_agents.agents.orchestrators.llm.utils import (
 )
 
 from dapr_agents.agents.base import AgentBase
-from dapr_agents.agents.constants import AGENT_DEFAULT_TOOL_CHOICE
+from dapr_agents.agents.constants import (
+    AGENT_DEFAULT_TOOL_CHOICE,
+    FINAL_ANSWER_PROMPT,
+)
 from dapr_agents.agents.configs import (
     AgentMCPConfig,
     BuiltinTool,
@@ -118,6 +121,7 @@ from dapr_agents.types import (
     LLMChatResponse,
     MessageContent,
     UserMessage,
+    ToolChoice,
     ToolMessage,
     AssistantMessage,
     WorkflowRunStart,
@@ -772,6 +776,10 @@ class DurableAgent(DurableExecutorMixin, AgentBase):
                             "source": source,
                             "turn": turn,
                             "stream_context": stream_ctx,
+                            "final_answer_only": (
+                                turn == self.execution.max_iterations
+                                and self.execution.final_answer_at_max_iterations
+                            ),
                         },
                     )
                     tool_calls = assistant_response.get("tool_calls") or []
@@ -3628,8 +3636,9 @@ class DurableAgent(DurableExecutorMixin, AgentBase):
             payload: ``instance_id`` and the conversation keys ``new_messages``
                 (messages added since the previous call), ``history_len`` and
                 ``last_id`` (see ``dapr_agents.agents.conversation``); optional
-                ``source``, ``turn``, ``stream_context``, ``response_format``
-                and ``_stream_phase``.
+                ``source``, ``turn``, ``stream_context``, ``response_format``,
+                ``_stream_phase`` and ``final_answer_only`` (ask for an answer
+                without tool calls).
 
         Returns:
             Assistant message as a dict, with a fresh ``id``.
@@ -3731,7 +3740,11 @@ class DurableAgent(DurableExecutorMixin, AgentBase):
 
         if tools and not fresh_structured_turn:
             generate_kwargs["tools"] = tools
-            if self.execution.tool_choice is not None:
+            if payload.get("final_answer_only"):
+                # The tools stay in the request: some providers reject a
+                # conversation with tool calls when no tools are defined.
+                generate_kwargs["tool_choice"] = ToolChoice.NONE
+            elif self.execution.tool_choice is not None:
                 generate_kwargs["tool_choice"] = self.execution.tool_choice
 
         # Resolve streaming context: if the session opted in, we emit chunks
@@ -3800,6 +3813,13 @@ class DurableAgent(DurableExecutorMixin, AgentBase):
         if synthesized_message is not None:
             assistant_message = synthesized_message
         else:
+            if payload.get("final_answer_only") and generate_kwargs.get("tools"):
+                # Added after the hooks, which may read the last user message as
+                # the user's own words, for example to search the web for it.
+                generate_kwargs["messages"] = [
+                    *generate_kwargs["messages"],
+                    {"role": "user", "content": FINAL_ANSWER_PROMPT},
+                ]
             try:
                 response = self.llm.generate(**generate_kwargs)
             except Exception as exc:  # noqa: BLE001

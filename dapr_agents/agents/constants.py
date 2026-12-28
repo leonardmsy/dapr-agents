@@ -21,9 +21,17 @@ AGENT_DEFAULT_MAX_ITERATIONS = 10
 AGENT_DEFAULT_TOOL_CHOICE = ToolChoice.AUTO
 AGENT_DEFAULT_TOOL_EXECUTION_MODE = ToolExecutionMode.PARALLEL
 
+# Sent on the last iteration with ``final_answer_at_max_iterations``. Setting
+# ``tool_choice`` to "none" is not enough: some models then reply with nothing.
+FINAL_ANSWER_PROMPT = (
+    "You have no steps left, so no more tools can be called. Answer now with what "
+    "you have found so far, and say what is missing."
+)
+
 
 __all__ = [
     "AGENT_DEFAULT_MAX_ITERATIONS",
     "AGENT_DEFAULT_TOOL_CHOICE",
     "AGENT_DEFAULT_TOOL_EXECUTION_MODE",
+    "FINAL_ANSWER_PROMPT",
 ]
