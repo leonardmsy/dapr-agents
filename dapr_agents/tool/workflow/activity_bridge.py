@@ -210,7 +210,9 @@ def _record_request(
     stream_context = _child_stream_context(context)
     if isinstance(tool, AgentWorkflowTool) and stream_context:
         hidden["_stream_context"] = stream_context
-    request = tool.run(**_accepted_kwargs(tool, hidden), **arguments)
+    request = tool.run(
+        **_accepted_kwargs(tool, hidden), **tool.accept_llm_arguments(arguments)
+    )
     if not isinstance(request, ChildWorkflowRequest):
         if inspect.isgenerator(request):
             request.close()

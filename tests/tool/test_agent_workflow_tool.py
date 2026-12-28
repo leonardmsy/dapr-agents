@@ -13,9 +13,11 @@
 
 """Unit tests for AgentWorkflowTool and agent_to_tool."""
 
+import functools
 from unittest.mock import MagicMock
 
 import pytest
+from pydantic import BaseModel, Field, field_validator
 
 from dapr_agents.tool.workflow.agent_tool import (
     AGENT_WORKFLOW_SUFFIX,
@@ -27,6 +29,7 @@ from dapr_agents.tool.workflow.agent_tool import (
 )
 from dapr_agents.tool.workflow.tool_context import WorkflowContextInjectedTool
 from dapr_agents.tool.utils.function_calling import sanitize_openai_tool_name
+from dapr_agents.types import ToolError
 
 
 class TestAgentWorkflowSuffix:
@@ -245,8 +248,6 @@ class TestWorkflowContextInjectedToolError:
         dispatch path, or why ctx was absent. The enriched message names the
         offending tool so the user can trace it back to the dispatch loop.
         """
-        from dapr_agents.types import ToolError
-
         tool = agent_to_tool("frodo", "Ring-bearer.")
         with pytest.raises(ToolError) as exc_info:
             tool(task="Carry it to Mordor")  # no ctx passed
@@ -254,6 +255,107 @@ class TestWorkflowContextInjectedToolError:
         assert "frodo" in msg.lower() or "Frodo" in msg
         assert "AgentWorkflowTool" in msg
         assert "ctx=<DaprWorkflowContext>" in msg
+
+
+class TestAcceptLlmArguments:
+    """Which of an LLM's arguments reach the executor."""
+
+    @staticmethod
+    def _tool(func, args_model=AgentTaskArgs) -> WorkflowContextInjectedTool:
+        return WorkflowContextInjectedTool(
+            name="custom", description="d", func=func, args_model=args_model
+        )
+
+    @pytest.mark.parametrize(
+        "undeclared",
+        [
+            "priority",
+            "agent_name",
+            "agent_type",
+            "workflow_name",
+            "framework",
+            "target_app_id",
+            "ctx",
+            "_source_agent",
+            "_child_instance_id",
+            "_stream_context",
+        ],
+    )
+    def test_agent_tool_accepts_only_the_task(self, undeclared):
+        tool = agent_to_tool("Helper", "Helps.")
+        sent = {"task": "t", undeclared: "x"}
+        assert tool.accept_llm_arguments(sent) == {"task": "t"}
+
+    def test_declared_arguments_keep_their_name_and_value(self):
+        class Args(BaseModel):
+            limit: int
+            content_type: str = Field(alias="content-type")
+
+        tool = self._tool(lambda ctx, limit, content_type: None, Args)
+        sent = {"limit": "5", "content-type": "json"}
+        assert tool.accept_llm_arguments(sent) == sent
+
+    def test_kwargs_take_unknown_arguments(self):
+        tool = self._tool(lambda ctx, task, **kwargs: None)
+        sent = {"task": "t", "priority": "high"}
+        assert tool.accept_llm_arguments(sent) == sent
+
+    def test_kwargs_take_an_argument_called_kwargs(self):
+        tool = self._tool(lambda ctx, task, **kwargs: None)
+        sent = {"task": "t", "kwargs": {"a": 1}}
+        assert tool.accept_llm_arguments(sent) == sent
+
+    @pytest.mark.parametrize(
+        "reserved", ["tenant", "ctx", "_source_agent", "_child_instance_id"]
+    )
+    def test_kwargs_do_not_take_settings_or_injected_names(self, reserved):
+        tool = self._tool(lambda ctx, task, tenant="a", **kwargs: None)
+        sent = {"task": "t", reserved: "x"}
+        assert tool.accept_llm_arguments(sent) == {"task": "t"}
+
+    def test_kwargs_do_not_take_an_argument_bound_by_partial(self):
+        def route(ctx, task, **options):
+            return None
+
+        bound = functools.partial(route, workflow="Safe")
+        tool = self._tool(functools.update_wrapper(bound, route))
+        sent = {"task": "t", "workflow": "Other"}
+        assert tool.accept_llm_arguments(sent) == {"task": "t"}
+
+    def test_validator_that_edits_its_input_does_not_change_the_result(self):
+        class Args(BaseModel):
+            order: dict
+
+            @field_validator("order", mode="before")
+            @classmethod
+            def take_id(cls, value):
+                return {"id": value.pop("id")}
+
+        tool = self._tool(lambda ctx, order: None, Args)
+        assert tool.accept_llm_arguments({"order": {"id": 1}}) == {"order": {"id": 1}}
+
+    def test_tool_without_a_schema_gets_its_required_parameters(self):
+        tool = self._tool(lambda ctx, city, units="C": None, args_model=None)
+        sent = {"city": "Lisbon", "units": "F"}
+        assert tool.accept_llm_arguments(sent) == {"city": "Lisbon"}
+
+    @pytest.mark.parametrize("sent", [{}, {"task": 5}, ["t"], None])
+    def test_rejects_arguments_that_do_not_fit(self, sent):
+        with pytest.raises(ToolError, match="Validation error in tool 'custom'"):
+            self._tool(lambda ctx, task: None).accept_llm_arguments(sent)
+
+    def test_rejects_arguments_that_crash_a_validator(self):
+        class Args(BaseModel):
+            tags: list
+
+            @field_validator("tags", mode="before")
+            @classmethod
+            def split(cls, value):
+                return value.split(",")
+
+        tool = self._tool(lambda ctx, tags: None, Args)
+        with pytest.raises(ToolError, match="no attribute 'split'"):
+            tool.accept_llm_arguments({"tags": 5})
 
 
 class TestAgentToTool:

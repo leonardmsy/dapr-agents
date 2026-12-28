@@ -19,6 +19,7 @@ from typing import Any, Dict, List, Optional
 
 import pytest
 from dapr.ext.workflow import MCPToolDef
+from pydantic import BaseModel, ConfigDict
 
 from dapr_agents.tool import tool
 from dapr_agents.tool.mcp.dapr_workflow_client import mcp_tool_def_to_workflow_tool
@@ -260,6 +261,22 @@ class TestBridgedCalls:
         with pytest.raises(ToolError, match="on app 'mcp-gateway'"):
             await bridged.arun(tool="search", arguments={"q": "dapr"})
         assert client.scheduled == []
+
+    async def test_undeclared_argument_does_not_change_the_child(self):
+        class OpenArgs(BaseModel):
+            model_config = ConfigDict(extra="allow")
+
+        def local_child(ctx, workflow="LocalWorkflow"):
+            return ctx.call_child_workflow(workflow=workflow)
+
+        local = WorkflowContextInjectedTool(
+            name="local", description="d", func=local_child, args_model=OpenArgs
+        )
+        client = FakeWorkflowClient()
+        (bridged,) = bridge_workflow_tools([local], _context(client))
+        await bridged.arun(workflow="OtherWorkflow")
+        ((workflow, _, _),) = client.scheduled
+        assert workflow == "LocalWorkflow"
 
     async def test_ctx_only_tool_gets_deterministic_child_id(self):
         def local_child(ctx):

@@ -11,14 +11,25 @@
 # limitations under the License.
 #
 
+import copy
 import logging
-from typing import Any, Callable, Dict, Optional
+from inspect import Parameter, signature
+from typing import Any, Callable, Dict, Optional, Set, Type
 
 from dapr_agents.tool.base import AgentTool
 from dapr_agents.types import ToolError
-from pydantic import create_model
+from pydantic import BaseModel, create_model
 
 logger = logging.getLogger(__name__)
+
+# Set by the agent when it dispatches a tool, next to the workflow context.
+_HIDDEN_KWARGS = ("_source_agent", "_child_instance_id", "_stream_context")
+
+
+def _declared_names(args_model: Type[BaseModel]) -> Set[str]:
+    """The field names and aliases of ``args_model``."""
+    fields = args_model.model_fields
+    return set(fields) | {f.alias for f in fields.values() if f.alias}
 
 
 class WorkflowContextInjectedTool(AgentTool):
@@ -47,6 +58,66 @@ class WorkflowContextInjectedTool(AgentTool):
             # to infer from the function signature.
 
             self.args_model = create_model(f"{self.name}Args")
+
+    def accept_llm_arguments(self, arguments: Any) -> Dict[str, Any]:
+        """
+        Keep the arguments an LLM may set, and check them against the schema.
+
+        The executor can have parameters the schema doesn't declare, such as the
+        target of an agent tool, and an LLM that names one must not change it.
+        An undeclared argument is kept only if the executor requires it, or if
+        nothing but its ``**kwargs`` can take it.
+
+        Args:
+            arguments: The decoded arguments of the LLM's tool call.
+
+        Returns:
+            The arguments to call this tool with, values unchanged.
+
+        Raises:
+            ToolError: If the arguments are not an object or don't match
+                ``args_model``.
+        """
+        if not isinstance(arguments, dict):
+            raise ToolError(
+                f"Validation error in tool '{self.name}': arguments must be a "
+                f"JSON object, not {type(arguments).__name__}"
+            )
+        accepted = {
+            name: value for name, value in arguments.items() if self._llm_may_set(name)
+        }
+        if self.args_model is not None:
+            # The call validates again, so a validator that edits its input
+            # must not reach the arguments returned here.
+            self._validate_args(self.args_model, copy.deepcopy(accepted))
+        return accepted
+
+    def _llm_may_set(self, name: str) -> bool:
+        if name == self.context_kwarg or name in _HIDDEN_KWARGS:
+            return False
+        if self.args_model is not None and name in _declared_names(self.args_model):
+            return True
+        func = self.func or self._run
+        if name in getattr(func, "keywords", {}):  # bound by functools.partial
+            return False
+        parameters = signature(func).parameters
+        takes_kwargs = any(p.kind is Parameter.VAR_KEYWORD for p in parameters.values())
+        parameter = parameters.get(name)
+        if parameter is None or parameter.kind is Parameter.VAR_KEYWORD:
+            # An MCP server may accept more than the local schema shows.
+            return takes_kwargs
+        # A default is the developer's setting. Without one the call can't
+        # succeed unless the LLM fills it, as in a tool without an args_model.
+        return parameter.default is Parameter.empty
+
+    def _validate_args(
+        self, args_model: Type[BaseModel], arguments: Dict[str, Any]
+    ) -> BaseModel:
+        """Validate ``arguments``, turning a failure into a ``ToolError``."""
+        try:
+            return args_model(**arguments)
+        except Exception as exc:  # a custom validator can raise anything
+            raise ToolError(f"Validation error in tool '{self.name}': {exc}") from exc
 
     def _validate_and_prepare_args(
         self, func: Callable, *args: Any, **kwargs: Any
@@ -89,14 +160,9 @@ class WorkflowContextInjectedTool(AgentTool):
         if self.args_model is not None:
             schema_props = self.args_model.model_json_schema().get("properties") or {}
             if schema_props:
-                from pydantic import ValidationError
-
-                try:
-                    coerced = self.args_model(**kwargs).model_dump(by_alias=True)
-                except ValidationError as ve:
-                    raise ToolError(
-                        f"Validation error in tool '{self.name}': {ve}"
-                    ) from ve
+                coerced = self._validate_args(self.args_model, kwargs).model_dump(
+                    by_alias=True
+                )
                 # Drop nulls for optional fields (unset or explicit) so MCP
                 # servers don't reject them, but keep an explicit null on a
                 # required nullable field: omitting it would be a missing
@@ -108,10 +174,7 @@ class WorkflowContextInjectedTool(AgentTool):
                 # Use Pydantic-coerced values for known schema fields; pass
                 # through any extra kwargs unchanged (MCP tools may accept
                 # fields the local schema doesn't model).
-                known = set(self.args_model.model_fields)
-                known.update(
-                    f.alias for f in self.args_model.model_fields.values() if f.alias
-                )
+                known = _declared_names(self.args_model)
                 extras = {k: v for k, v in kwargs.items() if k not in known}
                 validated = {**coerced, **extras}
 
