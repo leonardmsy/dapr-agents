@@ -21,6 +21,32 @@ import logging
 logger = logging.getLogger(__name__)
 
 
+class _ChromaEmbeddingFunction:
+    """
+    Adapts an embedder to the interface that Chroma expects of an embedding function.
+
+    Chroma checks the exact signature of `__call__`, so its parameter must be named `input`.
+    """
+
+    def __init__(self, embedder: EmbedderBase) -> None:
+        self._embedder = embedder
+
+    def __call__(self, input: List[str]) -> List[List[float]]:
+        return self._embedder(input)
+
+    def embed_query(self, input: List[str]) -> List[List[float]]:
+        """Uses the embedder's own query embedding if it has one."""
+        embed_query = getattr(self._embedder, "embed_query", self._embedder)
+        return embed_query(input)
+
+    def name(self) -> str:
+        """Returns the embedder's own Chroma name if it has one, otherwise its class name."""
+        embedder_name = getattr(self._embedder, "name", None)
+        if callable(embedder_name):
+            return embedder_name()
+        return type(self._embedder).__name__
+
+
 class ChromaVectorStore(VectorStoreBase):
     """
     Chroma-based vector store implementation with flexible persistence and server mode.
@@ -102,7 +128,7 @@ class ChromaVectorStore(VectorStoreBase):
         self.client: Client = Client(settings=self.settings)
         self.collection = self.client.get_or_create_collection(
             name=self.name,
-            embedding_function=self.embedding_function,
+            embedding_function=_ChromaEmbeddingFunction(self.embedding_function),
             metadata={"hnsw:space": "cosine"},
         )
 
