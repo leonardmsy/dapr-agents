@@ -237,7 +237,7 @@ def test_litellm_generate_keeps_api_key_out_of_logs(
     [
         {"extra_headers": {"Authorization": "Bearer sk-secret"}},
         {"aws_secret_access_key": "sk-secret"},
-        {"vertex_credentials": "sk-secret"},
+        {"fallbacks": [{"model": "openai/gpt-4o", "api_key": "sk-secret"}]},
     ],
     ids=lambda credentials: next(iter(credentials)),
 )
