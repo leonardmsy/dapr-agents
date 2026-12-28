@@ -27,6 +27,7 @@ from pydantic import BaseModel
 
 from dapr_agents.llm.utils.stream import StreamHandler
 from dapr_agents.llm.utils.structure import StructureHandler
+from dapr_agents.types.exceptions import StructureError
 from dapr_agents.types.message import (
     LLMChatCandidateChunk,
     LLMChatResponse,
@@ -34,6 +35,11 @@ from dapr_agents.types.message import (
 
 logger = logging.getLogger(__name__)
 T = TypeVar("T", bound=BaseModel)
+
+
+# OpenAI-style providers say "length", Anthropic says "max_tokens". The Dapr conversation
+# API passes on what the component got, which can be upper case.
+_CUT_OFF_FINISH_REASONS = ("length", "max_tokens")
 
 
 class ResponseHandler:
@@ -128,25 +134,35 @@ class ResponseHandler:
                 raise ValueError("No candidates in LLMChatResponse")
             assistant = first_candidate.message
 
-            # 3a) Get the raw JSON or function‐call payload
-            raw = StructureHandler.extract_structured_response(
-                message=assistant,
-                llm_provider=llm_provider,
-                structured_mode=structured_mode,
-            )
-
-            # 3b) Wrap List[Model] → IterableModel if needed
-            fmt = StructureHandler.normalize_iterable_format(response_format)
-            # 3c) Ensure exactly one Pydantic model inside
-            model_cls = StructureHandler.resolve_response_model(fmt)
-            if model_cls is None:
-                raise TypeError(
-                    f"Cannot resolve a Pydantic model from {response_format!r}"
+            try:
+                # 3a) Get the raw JSON or function‐call payload
+                raw = StructureHandler.extract_structured_response(
+                    message=assistant,
+                    llm_provider=llm_provider,
+                    structured_mode=structured_mode,
                 )
 
-            # 3d) Validate JSON/dict → Pydantic
-            validated = StructureHandler.validate_response(raw, fmt)
-            logger.info("Structured output successfully validated.")
+                # 3b) Wrap List[Model] → IterableModel if needed
+                fmt = StructureHandler.normalize_iterable_format(response_format)
+                # 3c) Ensure exactly one Pydantic model inside
+                model_cls = StructureHandler.resolve_response_model(fmt)
+                if model_cls is None:
+                    raise TypeError(
+                        f"Cannot resolve a Pydantic model from {response_format!r}"
+                    )
+
+                # 3d) Validate JSON/dict → Pydantic
+                validated = StructureHandler.validate_response(raw, fmt)
+                logger.info("Structured output successfully validated.")
+            except StructureError as error:
+                finish_reason = first_candidate.finish_reason or ""
+                if finish_reason.lower() in _CUT_OFF_FINISH_REASONS:
+                    raise StructureError(
+                        "The model reached its token limit before it finished the "
+                        f"answer (finish_reason={finish_reason!r}). Raise the model's "
+                        "output token limit, or ask for a shorter answer."
+                    ) from error
+                raise
 
             # 3e) Return the validated model (don't unwrap iterable models)
             return validated
