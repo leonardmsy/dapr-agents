@@ -454,6 +454,25 @@ class TestAskUserCustomStatus:
         gen.send("Paris")  # answer arrives, publish USER_INPUT_RECEIVED
         ctx.set_custom_status.assert_called_with("")
 
+    def test_unanswered_prompt_returns_the_timeout_text(self):
+        ctx = Mock()
+        ctx.instance_id = "wf-9"
+        ctx.new_uuid = Mock(return_value="req-1")
+        gen = _make_ask_user_impl("publish")(
+            question="Which city?", timeout_seconds=5, ctx=ctx
+        )
+        next(gen)  # publish USER_INPUT_REQUESTED
+        gen.send(None)  # now waiting for the answer
+
+        gen.throw(TimeoutError())  # what Dapr raises when nobody answers in time
+
+        ctx.set_custom_status.assert_called_with("")
+        published = ctx.call_activity.call_args.kwargs["input"]
+        assert published["event_type"] == "user_input_timed_out"
+        with pytest.raises(StopIteration) as stop:
+            gen.send(None)
+        assert stop.value.value == "[user did not respond within timeout]"
+
     @pytest.mark.parametrize(
         "status", [None, "", "max_iterations_reached", "[1]", '{"pending_inputs": 3}']
     )
