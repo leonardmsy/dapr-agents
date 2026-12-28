@@ -11,7 +11,9 @@
 # limitations under the License.
 #
 
+import gc
 import json
+from collections.abc import Iterator
 
 import httpx
 import pytest
@@ -257,3 +259,43 @@ def test_model_validate_does_not_mutate_input_dict_and_accepts_instance(
 
     assert raw == {"model": "meta-llama/Llama-3-8B", "token": "hf_keep_raw"}
     assert HFHubChatClient.model_validate(client) is client
+
+
+class _ChatEventStream(httpx.SyncByteStream):
+    """Server-sent chat chunks that fail like a socket once the response is closed."""
+
+    def __init__(self, texts: list[str]) -> None:
+        self._texts = texts
+        self._closed = False
+
+    def __iter__(self) -> Iterator[bytes]:
+        for text in self._texts:
+            if self._closed:
+                raise httpx.ReadError("Bad file descriptor")
+            chunk = {"choices": [{"index": 0, "delta": {"content": text}}]}
+            yield f"data: {json.dumps(chunk)}\n\n".encode()
+
+    def close(self) -> None:
+        self._closed = True
+
+
+def test_open_stream_survives_client_refresh(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Replacing the SDK client must not cut off a stream that is being read."""
+
+    def fake_send(
+        self: httpx.Client, request: httpx.Request, *args, **kwargs
+    ) -> httpx.Response:
+        return httpx.Response(
+            200, request=request, stream=_ChatEventStream(["a", "b", "c"])
+        )
+
+    monkeypatch.setattr(httpx.Client, "send", fake_send)
+    client = HFHubChatClient(base_url="https://endpoint.example.com", api_key="hf_key")
+
+    chunks = client.generate("hello", stream=True)
+    received = [next(chunks).result.content]
+    client.refresh_client()
+    gc.collect()
+    received += [chunk.result.content for chunk in chunks]
+
+    assert "".join(text for text in received if text) == "abc"

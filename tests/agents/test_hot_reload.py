@@ -80,6 +80,35 @@ class TestApplyConfigUpdate:
         basic_agent._apply_config_update("llm_model", "gpt-4o-mini")
         assert basic_agent.llm.model == "gpt-4o-mini"
 
+    def test_update_llm_api_key_reaches_sdk_client(self, basic_agent):
+        basic_agent._apply_config_update("llm_api_key", "rotated-key")
+        assert basic_agent.llm.api_key == "rotated-key"
+        assert basic_agent.llm.client.api_key == "rotated-key"
+
+    @pytest.mark.parametrize("blank_key", [None, "", "  "])
+    def test_blank_llm_api_key_keeps_current_key(
+        self, basic_agent, blank_key, monkeypatch
+    ):
+        monkeypatch.setenv("OPENAI_API_KEY", "environment-key")
+        basic_agent._apply_config_update("llm_api_key", blank_key)
+        assert basic_agent.llm.api_key == "mock-api-key"
+        assert basic_agent.llm.client.api_key == "mock-api-key"
+
+    def test_failed_client_rebuild_keeps_current_client(self, basic_agent):
+        original_client = basic_agent.llm.client
+        with patch.object(
+            MockLLMClient, "get_client", side_effect=ValueError("bad key")
+        ):
+            basic_agent._apply_config_update("llm_api_key", "unusable-key")
+        assert basic_agent.llm.client is original_client
+        assert basic_agent.llm.api_key == "mock-api-key"
+
+    def test_update_api_key_of_llm_without_sdk_client(self, basic_agent):
+        """A custom ``ChatClientBase`` may read ``api_key`` on every request."""
+        basic_agent.llm = Mock(spec=["api_key"], api_key="old-key")
+        basic_agent._apply_config_update("llm_api_key", "rotated-key")
+        assert basic_agent.llm.api_key == "rotated-key"
+
     def test_update_llm_provider_readonly_no_error(self, basic_agent):
         """provider is a read-only @property on OpenAIChatClient.
         The update should be silently skipped without raising."""

@@ -70,6 +70,7 @@ from dapr_agents.agents.configs import (
 from dapr_agents.agents.prompting import AgentProfileConfig, PromptingAgentBase
 from dapr_agents.agents.utils.text_printer import ColorTextFormatter
 from dapr_agents.agents.executors import AgentExecutorBase
+from dapr_agents.llm.base import LLMClientBase
 from dapr_agents.llm.chat import ChatClientBase
 from dapr_agents.llm.utils.defaults import get_default_llm
 from dapr_agents.memory import ConversationDaprStateMemory, ConversationListMemory
@@ -203,7 +204,7 @@ class AgentBase:
         # LLM fields
         RuntimeConfigKey.LLM_API_KEY: ConfigFieldDescriptor(
             target_type=str,
-            setter=lambda agent, v: setattr(agent.llm, "api_key", v),
+            setter=lambda agent, v: agent._replace_llm_api_key(v),
             sensitive=True,
         ),
         RuntimeConfigKey.LLM_PROVIDER: ConfigFieldDescriptor(
@@ -1025,6 +1026,28 @@ class AgentBase:
             logger.warning(
                 "Failed to rebuild prompt template after config update: %s", e
             )
+
+    def _replace_llm_api_key(self, api_key: Optional[str]) -> None:
+        """Make the LLM client send ``api_key`` from its next request on.
+
+        Raises:
+            ValueError: If ``api_key`` is null or blank. SDK clients would fall back
+                to a key from the environment, possibly another provider's.
+        """
+        # Validated here because descriptor validators are skipped for null values.
+        new_key = validate_non_empty_string(api_key)
+        if not isinstance(self.llm, LLMClientBase):
+            self.llm.api_key = new_key
+            return
+
+        previous_key = self.llm.api_key
+        self.llm.api_key = new_key
+        try:
+            # The SDK client copied the old key when it was built.
+            self.llm.refresh_client()
+        except Exception:
+            self.llm.api_key = previous_key
+            raise
 
     def _fire_config_change_callbacks(self, key: str, value: Any) -> None:
         """Invoke user-provided callback after a successful config update."""

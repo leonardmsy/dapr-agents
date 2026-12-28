@@ -205,7 +205,8 @@ class HFHubChatClient(HFHubInferenceClientBase, ChatClientBase):
         try:
             logger.info("Calling HF ChatCompletion Inference API...")
             logger.debug(f"HF params: {params}")
-            response = self.client.chat.completions.create(**params)
+            client = self.client
+            response = client.chat.completions.create(**params)
             logger.info("HF ChatCompletion response received.")
 
             # HF-specific error‐code handling
@@ -214,6 +215,9 @@ class HFHubChatClient(HFHubInferenceClientBase, ChatClientBase):
                 msg = getattr(response, "message", response)
                 logger.error(f"❌ HF error {code}: {msg}")
                 raise RuntimeError(f"HuggingFace error {code}: {msg}")
+
+            if stream:
+                response = _stream_holding_client(response, client)
 
             return ResponseHandler.process_response(
                 response=response,
@@ -226,3 +230,12 @@ class HFHubChatClient(HFHubInferenceClientBase, ChatClientBase):
         except Exception as e:
             logger.error("Hugging Face ChatCompletion API error", exc_info=True)
             raise ValueError(f"Failed to process HF chat completion: {e}") from e
+
+
+def _stream_holding_client(stream: Iterable[Any], client: Any) -> Iterator[Any]:
+    """Relay ``stream`` and keep ``client`` referenced until it ends.
+
+    An ``InferenceClient`` closes its open responses when it is garbage collected,
+    which would cut the stream off if the client is replaced in the meantime.
+    """
+    yield from stream
