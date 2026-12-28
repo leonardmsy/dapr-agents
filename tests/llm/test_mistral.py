@@ -13,6 +13,9 @@
 
 import os
 from unittest.mock import patch, MagicMock
+
+from mistralai.client.models import ChatCompletionResponse
+
 from dapr_agents.llm.mistral.chat import MistralChatClient
 
 
@@ -113,6 +116,51 @@ def test_mistral_generate_without_usage(mock_mistral_class):
         "model": "mistral-small",
         "usage": None,
     }
+
+
+def _sdk_reply(message: dict) -> ChatCompletionResponse:
+    return ChatCompletionResponse.model_validate(
+        {
+            "id": "test-mistral-reply",
+            "object": "chat.completion",
+            "model": "mistral-large-4-0",
+            "created": 1700000000,
+            "usage": {"prompt_tokens": 12, "completion_tokens": 9, "total_tokens": 21},
+            "choices": [{"index": 0, "message": message, "finish_reason": "stop"}],
+        }
+    )
+
+
+@patch("dapr_agents.llm.mistral.client.Mistral")
+def test_mistral_generate_returns_only_the_text_of_a_reasoning_reply(
+    mock_mistral_class,
+):
+    """Reasoning models send a list of thinking and text chunks instead of a string."""
+    content = [
+        {"type": "thinking", "thinking": [{"type": "text", "text": "Add them."}]},
+        {"type": "text", "text": "2 + 2 "},
+        {"type": "text", "text": "is 4."},
+    ]
+    mock_mistral_class.return_value.chat.complete.return_value = _sdk_reply(
+        {"role": "assistant", "content": content}
+    )
+
+    client = MistralChatClient(api_key="fake-key", model="mistral-large-4-0")
+    response = client.generate("What is 2 + 2?")
+
+    assert response.get_message().content == "2 + 2 is 4."
+
+
+@patch("dapr_agents.llm.mistral.client.Mistral")
+def test_mistral_generate_accepts_a_reply_without_content(mock_mistral_class):
+    """The SDK marks a missing content field with its own Unset object."""
+    mock_mistral_class.return_value.chat.complete.return_value = _sdk_reply(
+        {"role": "assistant"}
+    )
+
+    response = MistralChatClient(api_key="fake-key").generate("Hi")
+
+    assert response.get_message().content is None
 
 
 def test_mistral_from_prompty():
