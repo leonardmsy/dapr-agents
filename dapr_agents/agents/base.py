@@ -16,6 +16,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+from dataclasses import replace
 from importlib.metadata import version
 from datetime import datetime, timezone
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Union, Coroutine
@@ -72,7 +73,11 @@ from dapr_agents.agents.utils.text_printer import ColorTextFormatter
 from dapr_agents.agents.executors import AgentExecutorBase
 from dapr_agents.llm.chat import ChatClientBase
 from dapr_agents.llm.utils.defaults import get_default_llm
-from dapr_agents.memory import ConversationDaprStateMemory, ConversationListMemory
+from dapr_agents.memory import (
+    ConversationDaprStateMemory,
+    ConversationListMemory,
+    MemoryBase,
+)
 from dapr_agents.prompt.base import PromptTemplateBase
 from dapr_agents.storage.daprstores.stateservice import (
     StateStoreError,
@@ -354,8 +359,9 @@ class AgentBase:
             base_metadata: Default Dapr state metadata used by `AgentComponents`.
             max_etag_attempts: Concurrency retry count for registry mutations.
 
-            memory: Memory backend configuration. If omitted and a state store
-                is configured, a Dapr-backed conversation memory is created by default.
+            memory: Memory backend configuration. If it names no store and a state
+                store is configured, a Dapr-backed conversation memory is created
+                by default.
             llm: Chat client. Defaults to `get_default_llm()`. Mutually exclusive
                 with `executor`.
             executor: Stateful agent runtime (e.g. Claude Agent SDK wrapper).
@@ -430,6 +436,7 @@ class AgentBase:
             make_async_dapr_client_factory(self._dapr_client_config)
         )
 
+        memory = memory or AgentMemoryConfig()
         try:
             # Bootstrap fetch needs a custom HTTP timeout; construct directly
             # rather than via the factory so we can pass it through.
@@ -448,14 +455,13 @@ class AgentBase:
                     if (
                         "state" in component.type
                         and component.name == "agent-memory"
-                        and memory is None
+                        and memory.store is None
                     ):
-                        memory = AgentMemoryConfig(
+                        memory = replace(
+                            memory,
                             store=ConversationDaprStateMemory(
-                                store_name=component.name,
-                                agent_name=self.name,
-                                client_factory=self._client_factory,
-                            )
+                                store_name=component.name
+                            ),
                         )
                     if (
                         "conversation" in component.type
@@ -601,17 +607,19 @@ class AgentBase:
         # -----------------------------
         # Memory wiring
         # -----------------------------
-        self._memory = memory or AgentMemoryConfig()
-        if self._memory.store and state is not None:
-            # Auto-provision a Dapr-backed memory if we have a state store.
-            self._memory.store = ConversationDaprStateMemory(
-                store_name=state.store.store_name,
-                agent_name=self.name,
-                client_factory=self._client_factory,
-            )
-        self.memory = self._memory.store or ConversationListMemory()
+        self._memory = memory
+        self.memory: MemoryBase = (
+            memory.store
+            if memory.store is not None
+            else self._build_default_memory(state)
+        )
         if hasattr(self.memory, "agent_name"):
             self.memory.agent_name = self.name
+        if (
+            isinstance(self.memory, ConversationDaprStateMemory)
+            and self.memory.client_factory is None
+        ):
+            self.memory.use_client_factory(self._client_factory)
 
         # -----------------------------
         # Prompting helper
@@ -742,7 +750,7 @@ class AgentBase:
             )
 
         long_term_meta = None
-        if self.memory:
+        if self.memory is not None:
             long_term_meta = MemoryStoreMetadata(
                 type=type(self.memory).__name__,
                 resource_name=getattr(self.memory, "store_name", None),
@@ -1337,7 +1345,7 @@ class AgentBase:
 
     def reset_memory(self, workflow_instance_id: str = "default") -> None:
         """Clear all stored conversation messages for the given workflow instance."""
-        if self.memory:
+        if self.memory is not None:
             self.memory.reset_memory(workflow_instance_id)
 
     def get_last_message(
@@ -1446,7 +1454,7 @@ class AgentBase:
             AgentError: If memory is disabled or persisting the summary to the
                 memory store fails.
         """
-        if not self.memory:
+        if self.memory is None:
             raise AgentError("Long-term conversation memory is not enabled.")
 
         if not messages_list:
@@ -1535,6 +1543,12 @@ class AgentBase:
             List of `AgentTool` or tool-spec dicts.
         """
         return self.tool_executor.list_tools()
+
+    def _build_default_memory(self, state: Optional[AgentStateConfig]) -> MemoryBase:
+        """Return the memory for an agent whose config names no store."""
+        if state is None:
+            return ConversationListMemory()
+        return ConversationDaprStateMemory(store_name=state.store.store_name)
 
     def _build_profile(
         self,
