@@ -157,7 +157,8 @@ class LiteLLMChatClient(LiteLLMClientBase, ChatClientBase):
 
         try:
             logger.info("Calling LiteLLM completion...")
-            logger.debug(f"LiteLLM request params: {params}")
+            # The values may hold credentials, so log only the names.
+            logger.debug(f"LiteLLM request params: {list(params)}")
             resp = litellm.completion(**params)
             logger.info("LiteLLM response received.")
             return ResponseHandler.process_response(

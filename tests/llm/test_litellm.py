@@ -11,6 +11,7 @@
 # limitations under the License.
 #
 
+import logging
 import os
 from types import SimpleNamespace
 from typing import Any
@@ -203,6 +204,55 @@ def test_litellm_generate_with_api_key_and_base(mock_completion):
     call_kwargs = mock_completion.call_args.kwargs
     assert call_kwargs["api_key"] == "sk-proxy"
     assert call_kwargs["api_base"] == "http://localhost:4000"
+
+
+@pytest.mark.parametrize(
+    ("client_options", "environment", "request_options"),
+    [
+        ({"api_key": "sk-secret"}, {}, {}),
+        ({}, {"LITELLM_API_KEY": "sk-secret"}, {}),
+        ({}, {}, {"api_key": "sk-secret"}),
+    ],
+    ids=["constructor", "environment", "request"],
+)
+@patch("litellm.completion")
+def test_litellm_generate_keeps_api_key_out_of_logs(
+    mock_completion, client_options, environment, request_options, caplog
+):
+    mock_completion.return_value = _fake_completion_response()
+
+    with (
+        patch.dict(os.environ, environment, clear=True),
+        caplog.at_level(logging.DEBUG, logger="dapr_agents"),
+    ):
+        LiteLLMChatClient(**client_options).generate("hi", **request_options)
+
+    assert "LiteLLM request params" in caplog.text
+    assert "sk-secret" not in caplog.text
+    assert mock_completion.call_args.kwargs["api_key"] == "sk-secret"
+
+
+@pytest.mark.parametrize(
+    "credentials",
+    [
+        {"extra_headers": {"Authorization": "Bearer sk-secret"}},
+        {"aws_secret_access_key": "sk-secret"},
+        {"fallbacks": [{"model": "openai/gpt-4o", "api_key": "sk-secret"}]},
+    ],
+    ids=lambda credentials: next(iter(credentials)),
+)
+@patch("litellm.completion")
+def test_litellm_generate_keeps_provider_credentials_out_of_logs(
+    mock_completion, credentials, caplog
+):
+    mock_completion.return_value = _fake_completion_response()
+
+    with caplog.at_level(logging.DEBUG, logger="dapr_agents"):
+        LiteLLMChatClient().generate("hi", **credentials)
+
+    assert "LiteLLM request params" in caplog.text
+    assert "sk-secret" not in caplog.text
+    assert mock_completion.call_args.kwargs.items() >= credentials.items()
 
 
 @patch("litellm.completion")
