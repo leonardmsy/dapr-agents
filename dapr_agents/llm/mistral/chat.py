@@ -28,6 +28,8 @@ from typing import (
     Union,
 )
 
+from mistralai.client.models import AssistantMessage as MistralAssistantMessage
+from mistralai.client.models import TextChunk
 from pydantic import BaseModel, Field, model_validator
 
 from dapr_agents.llm.chat import ChatClientBase
@@ -43,6 +45,15 @@ from dapr_agents.types.message import (
 )
 
 logger = logging.getLogger(__name__)
+
+
+def _extract_reply_text(message: MistralAssistantMessage) -> Optional[str]:
+    """Return the reply's text, without the thinking that reasoning models send beside it."""
+    if isinstance(message.content, list):
+        return "".join(
+            chunk.text for chunk in message.content if isinstance(chunk, TextChunk)
+        )
+    return message.content if isinstance(message.content, str) else None
 
 
 class MistralChatClient(MistralClientBase, ChatClientBase):
@@ -189,7 +200,7 @@ class MistralChatClient(MistralClientBase, ChatClientBase):
                         "index": choice.index,
                         "message": {
                             "role": choice.message.role,
-                            "content": choice.message.content,
+                            "content": _extract_reply_text(choice.message),
                         },
                         "finish_reason": choice.finish_reason,
                     }
