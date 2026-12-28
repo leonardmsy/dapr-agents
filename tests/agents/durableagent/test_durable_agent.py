@@ -2119,6 +2119,29 @@ class TestDurableAgent:
             "max_iterations_reached"
         )
 
+    def test_agent_workflow_answer_on_last_turn_sets_no_custom_status(
+        self, basic_durable_agent, mock_workflow_context
+    ):
+        """A final answer on the last allowed turn doesn't count as max iterations reached."""
+        basic_durable_agent.execution.max_iterations = 1
+        answer = {"role": "assistant", "content": "It is noon."}
+        mock_workflow_context.call_activity = Mock(
+            side_effect=lambda activity, **kwargs: (
+                answer if _activity_method_name(activity) == "call_llm" else None
+            )
+        )
+        workflow_gen = basic_durable_agent.agent_workflow(
+            mock_workflow_context, {"task": "What time is it?"}
+        )
+
+        result = None
+        with pytest.raises(StopIteration) as finished:
+            while True:
+                result = workflow_gen.send(result)
+
+        assert finished.value.value == answer
+        mock_workflow_context.set_custom_status.assert_not_called()
+
     def test_agent_workflow_exception_raises_agent_error(
         self, basic_durable_agent, mock_workflow_context
     ):

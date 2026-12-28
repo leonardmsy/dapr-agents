@@ -706,7 +706,6 @@ class DurableAgent(DurableExecutorMixin, AgentBase):
             )
 
         final_message: Dict[str, Any] = {}
-        turn = 0
         _workflow_exc: Optional[Exception] = None
         transcript = Transcript(execution=ctx.current_utc_datetime.isoformat())
         if task:
@@ -1231,6 +1230,7 @@ class DurableAgent(DurableExecutorMixin, AgentBase):
                         "Please rephrase or provide more detail so I can try again."
                     )
                     final_message = {"role": "assistant", "content": base}
+                    ctx.set_custom_status("max_iterations_reached")
                     logger.warning(
                         f"Agent {self.name} hit max iterations ({self.execution.max_iterations}) without a final response (instance={ctx.instance_id})",
                     )
@@ -1273,13 +1273,6 @@ class DurableAgent(DurableExecutorMixin, AgentBase):
 
         if _workflow_exc is not None:
             verdict = DaprWorkflowStatus.FAILED
-        elif turn == self.execution.max_iterations:
-            ctx.set_custom_status("max_iterations_reached")
-            logger.info(
-                "Workflow reached max iterations without final response (instance=%s)",
-                ctx.instance_id,
-            )
-            verdict = DaprWorkflowStatus.COMPLETED
         else:
             verdict = DaprWorkflowStatus.COMPLETED
         logger.info(
@@ -1355,7 +1348,6 @@ class DurableAgent(DurableExecutorMixin, AgentBase):
             )
 
         final_message: Dict[str, Any] = {}
-        turn = 0
         _workflow_exc: Optional[Exception] = None
 
         try:
@@ -1928,6 +1920,7 @@ class DurableAgent(DurableExecutorMixin, AgentBase):
                         "Please rephrase or provide more detail so I can try again."
                     )
                     final_message = {"role": "assistant", "content": base}
+                    ctx.set_custom_status("max_iterations_reached")
                     logger.warning(
                         f"Agent {self.name} hit max iterations ({self.execution.max_iterations}) without a final response (instance={ctx.instance_id})",
                     )
@@ -1968,13 +1961,6 @@ class DurableAgent(DurableExecutorMixin, AgentBase):
 
         if _workflow_exc is not None:
             verdict = DaprWorkflowStatus.FAILED
-        elif turn == self.execution.max_iterations:
-            ctx.set_custom_status("max_iterations_reached")
-            logger.info(
-                "Workflow reached max iterations without final response (instance=%s)",
-                ctx.instance_id,
-            )
-            verdict = DaprWorkflowStatus.COMPLETED
         else:
             verdict = DaprWorkflowStatus.COMPLETED
         logger.info(
