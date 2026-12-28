@@ -15,6 +15,7 @@ import asyncio
 import inspect
 import logging
 import signal
+from contextlib import closing
 from dataclasses import asdict, is_dataclass
 from typing import Any, Callable, Dict, Optional, Type
 import dapr.ext.workflow as wf
@@ -216,7 +217,7 @@ def trigger_agent(
     wfr.start()
 
     try:
-        with wf.DaprWorkflowClient() as client:
+        with closing(wf.DaprWorkflowClient()) as client:
             instance_id = client.schedule_new_workflow(workflow=trigger)
             try:
                 state = client.wait_for_workflow_completion(

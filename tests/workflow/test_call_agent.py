@@ -13,11 +13,12 @@
 
 from __future__ import annotations
 
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock, create_autospec, patch
 
 import pytest
 
 from dapr_agents.workflow.utils.core import call_agent, trigger_agent
+from tests.conftest import RealDaprWorkflowClient
 
 
 # ---------------------------------------------------------------------------
@@ -144,9 +145,7 @@ def _make_wf_mocks():
     mock_state.runtime_status.name = "COMPLETED"
     mock_state.serialized_output = '{"answer": "Sunny"}'
 
-    mock_client = MagicMock()
-    mock_client.__enter__ = MagicMock(return_value=mock_client)
-    mock_client.__exit__ = MagicMock(return_value=False)
+    mock_client = create_autospec(RealDaprWorkflowClient, instance=True)
     mock_client.schedule_new_workflow.return_value = "instance-123"
     mock_client.wait_for_workflow_completion.return_value = mock_state
 
@@ -223,6 +222,32 @@ def test_trigger_agent_shuts_down_on_exception():
 
     # shutdown must still be called even when an exception is raised
     mock_wfr.shutdown.assert_called_once()
+
+
+def test_trigger_agent_closes_client_on_success():
+    mock_wfr, mock_client, _ = _make_wf_mocks()
+
+    with (
+        patch("dapr.ext.workflow.WorkflowRuntime", return_value=mock_wfr),
+        patch("dapr.ext.workflow.DaprWorkflowClient", return_value=mock_client),
+    ):
+        trigger_agent("WeatherAgent", input={}, app_id="weather-agent")
+
+    mock_client.close.assert_called_once_with()
+
+
+def test_trigger_agent_closes_client_on_exception():
+    mock_wfr, mock_client, _ = _make_wf_mocks()
+    mock_client.schedule_new_workflow.side_effect = RuntimeError("no sidecar")
+
+    with (
+        patch("dapr.ext.workflow.WorkflowRuntime", return_value=mock_wfr),
+        patch("dapr.ext.workflow.DaprWorkflowClient", return_value=mock_client),
+    ):
+        with pytest.raises(RuntimeError, match="no sidecar"):
+            trigger_agent("WeatherAgent", input={}, app_id="weather-agent")
+
+    mock_client.close.assert_called_once_with()
 
 
 def test_trigger_agent_timeout_logs_warning_and_returns_none():
