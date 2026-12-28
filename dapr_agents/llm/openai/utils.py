@@ -18,6 +18,7 @@ from typing import Any, Callable, Dict, Iterator, Optional
 from openai.types.chat import ChatCompletion, ChatCompletionChunk
 
 from dapr_agents.llm.utils.stream import process_choice_delta_stream
+from dapr_agents.llm.utils.tool_calls import reject_invalid_arguments
 from dapr_agents.types.message import (
     AssistantMessage,
     FunctionCall,
@@ -96,6 +97,7 @@ def process_openai_chat_response(openai_response: ChatCompletion) -> LLMChatResp
         if msg.get("tool_calls"):
             tool_calls = []
             for tc in msg["tool_calls"]:
+                reject_invalid_arguments(tc, choice.get("finish_reason"))
                 try:
                     tool_calls.append(
                         ToolCall(
