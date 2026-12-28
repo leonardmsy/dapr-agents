@@ -160,6 +160,9 @@ class RequestHandler:
             if llm_provider == "dapr":
                 params = StructureHandler.ensure_json_only_system_prompt(params)
 
+            # The caller's response_format replaces the one from a Prompty file
+            params.pop("response_format", None)
+
             # Generate provider-specific request params
             params = StructureHandler.generate_request(
                 response_format=response_format,
