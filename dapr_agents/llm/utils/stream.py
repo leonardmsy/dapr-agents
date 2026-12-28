@@ -145,6 +145,9 @@ def process_choice_delta(
         finish_reason = getattr(choice, "finish_reason", None)
         logprobs = getattr(choice, "logprobs", None)
 
+    if logprobs is not None:
+        logprobs = _dump_obj(logprobs)
+
     # Set additional metadata
     if finish_reason is not None:
         meta["last_chunk"] = True

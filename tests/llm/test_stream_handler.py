@@ -16,6 +16,7 @@
 from dataclasses import dataclass
 from unittest.mock import MagicMock, patch
 import pytest
+from openai.types.chat import ChatCompletionChunk
 
 from dapr_agents.llm.huggingface.utils import process_hf_stream
 from dapr_agents.llm.openai.utils import process_openai_stream
@@ -571,6 +572,29 @@ def test_process_choice_delta_stream_serializes_usage_object():
     assert usage["prompt_tokens"] == 15
     assert usage["completion_tokens"] == 25
     assert usage["total_tokens"] == 40
+
+
+def test_process_choice_delta_stream_serializes_sdk_logprobs():
+    """The SDK's logprobs object reaches the chunk as the dict its type declares."""
+    logprobs = {
+        "content": [
+            {"token": "Hi", "bytes": [72, 105], "logprob": -0.1, "top_logprobs": []}
+        ],
+        "refusal": None,
+    }
+    packet = ChatCompletionChunk.model_validate(
+        {
+            "id": "chunk-logprobs-1",
+            "model": "gpt-4o",
+            "created": 12345,
+            "object": "chat.completion.chunk",
+            "choices": [{"index": 0, "delta": {"content": "Hi"}, "logprobs": logprobs}],
+        }
+    )
+
+    chunks = list(process_choice_delta_stream(iter([packet])))
+
+    assert [chunk.result.logprobs for chunk in chunks] == [logprobs]
 
 
 def test_process_choice_delta_with_sdk_tool_calls():
