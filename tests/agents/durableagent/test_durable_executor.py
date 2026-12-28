@@ -1016,8 +1016,13 @@ class TestRunExecutorActivity:
         ],
         ids=["exit-in-setup", "exit-in-child-task", "cancelled", "exception-group"],
     )
-    def test_run_executor_keeps_exits_from_the_worker(self, payload, executor, failure):
+    def test_run_executor_keeps_exits_from_the_worker(
+        self, monkeypatch, payload, executor, failure
+    ):
         """An escaping SystemExit would stop the worker for every run."""
+        monkeypatch.setattr(
+            DurableAgent, "_consume_executor", _unpatched_consumers()["new"]
+        )
         agent = _make_agent(executor)
         entry = AgentWorkflowEntry(source="test", messages=[], tool_history=[])
 
