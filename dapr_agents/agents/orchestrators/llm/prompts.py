@@ -80,6 +80,7 @@ The team is working on the following task:
 - **DO NOT select an agent that is not explicitly listed in `{agents}`**.
 - **You must always provide a valid agent name** from the team**. DO NOT return `null` or an empty agent name**.
 - Provide a **clear, actionable instruction** for the next agent.
+- The agent does not see the task, the plan or earlier results. Include in the instruction every detail and earlier result it needs.
 - **You must ONLY select step and substep IDs that EXIST in the plan.**
   - **DO NOT select a `"completed"` step or substep.**
   - **If the main step is `"not_started"` but has `"completed"` substeps, you must correctly identify the next `"not_started"` substep.**
