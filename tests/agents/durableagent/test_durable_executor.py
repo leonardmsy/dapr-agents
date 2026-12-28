@@ -854,7 +854,7 @@ class _FailingStream:
 
 
 class _StreamExecutor(AgentExecutorBase):
-    def __init__(self, stream: Any = None, error: Optional[Exception] = None):
+    def __init__(self, stream: Any = None, error: Optional[BaseException] = None):
         self._stream = stream
         self._error = error
 
@@ -862,6 +862,23 @@ class _StreamExecutor(AgentExecutorBase):
         if self._error is not None:
             raise self._error
         return self._stream
+
+    async def get_session(self, session_id: str) -> Optional[Dict[str, Any]]:
+        return None
+
+
+class _ChildTaskExecutor(AgentExecutorBase):
+    """Raises from a task of its own, as ``asyncio.gather`` runs coroutines."""
+
+    def __init__(self, error: BaseException) -> None:
+        self._error = error
+
+    async def run(self, prompt, *, session_id=None, context=None):
+        await asyncio.gather(self._fail())
+        yield AgentEvent(type="complete", content={})
+
+    async def _fail(self) -> None:
+        raise self._error
 
     async def get_session(self, session_id: str) -> Optional[Dict[str, Any]]:
         return None
@@ -920,13 +937,21 @@ class TestExecutorObserverLifecycle:
         assert is_root_agent_invocation() is True
 
     @pytest.mark.parametrize("consumer", ["new", "legacy"])
-    def test_stream_closed_and_observer_finished_when_iteration_fails(self, consumer):
+    @pytest.mark.parametrize(
+        "error", [RuntimeError("stream failed"), SystemExit(2), KeyboardInterrupt()]
+    )
+    def test_stream_closed_and_observer_finished_when_iteration_fails(
+        self, consumer, error
+    ):
+        from opentelemetry.trace import StatusCode
+
         from dapr_agents.observability.utils import is_root_agent_invocation
 
         partial = AgentEvent(type="message", content={"content": "partial"})
-        stream = _FailingStream(partial, RuntimeError("stream failed"))
-        self._run(consumer, _StreamExecutor(stream=stream), AgentError)
+        stream = _FailingStream(partial, error)
+        observer = self._run(consumer, _StreamExecutor(stream=stream), AgentError)
         assert stream.closed is True
+        assert observer._span.status.status_code == StatusCode.ERROR
         assert is_root_agent_invocation() is True
 
     @pytest.mark.parametrize("consumer", ["new", "legacy"])
@@ -973,6 +998,42 @@ class TestRunExecutorActivity:
             )
 
         assert result == {"role": "assistant", "content": "done"}
+
+    @pytest.mark.parametrize("payload", [{"stream_context": None}, {}])
+    @pytest.mark.parametrize(
+        "executor, failure",
+        [
+            (_StreamExecutor(error=SystemExit(2)), "SystemExit: 2"),
+            (_ChildTaskExecutor(SystemExit(2)), "SystemExit: 2"),
+            (
+                _ChildTaskExecutor(asyncio.CancelledError("gone")),
+                "CancelledError: gone",
+            ),
+            (
+                _StreamExecutor(error=BaseExceptionGroup("tasks", [SystemExit(2)])),
+                "BaseExceptionGroup: tasks",
+            ),
+        ],
+        ids=["exit-in-setup", "exit-in-child-task", "cancelled", "exception-group"],
+    )
+    def test_run_executor_keeps_exits_from_the_worker(
+        self, monkeypatch, payload, executor, failure
+    ):
+        """An escaping SystemExit would stop the worker for every run."""
+        monkeypatch.setattr(
+            DurableAgent, "_consume_executor", _unpatched_consumers()["new"]
+        )
+        agent = _make_agent(executor)
+        entry = AgentWorkflowEntry(source="test", messages=[], tool_history=[])
+
+        with (
+            patch.object(agent, "save_state"),
+            patch.object(agent._infra, "get_state", side_effect=lambda wid: entry),
+            pytest.raises(AgentError, match=failure),
+        ):
+            agent.run_executor(
+                Mock(), {"task": "hi", "instance_id": "inst-1", **payload}
+            )
 
     def test_run_executor_without_executor_raises(self):
         mock_llm = Mock(spec=OpenAIChatClient)

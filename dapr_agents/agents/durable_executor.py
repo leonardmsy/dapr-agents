@@ -368,7 +368,8 @@ class DurableExecutorMixin:
 
         Raises:
             AgentError: If the executor is not configured, yields an
-                ``error`` event, or ends without a terminal event.
+                ``error`` event, raises (``SystemExit`` included), or ends
+                without a terminal event.
             WorkflowStateConflictError: For a run on the old path (the new
                 one keeps no state record), if a checkpoint or the final state
                 save finds the stored entry changed since it was read. The
@@ -381,9 +382,20 @@ class DurableExecutorMixin:
                 "run_executor called on an agent without an AgentExecutorBase."
             )
 
-        if "stream_context" not in payload:  # scheduled by a run on the old path
-            return self._run_asyncio_task(self._consume_executor_legacy(payload))
-        return self._run_asyncio_task(self._consume_executor(payload))
+        try:
+            if "stream_context" not in payload:  # scheduled by a run on the old path
+                return self._run_asyncio_task(self._consume_executor_legacy(payload))
+            return self._run_asyncio_task(self._consume_executor(payload))
+        except Exception:
+            raise
+        except BaseException as exc:
+            # The event loop re-raises a child task's SystemExit here, past the handlers
+            # inside the coroutine. Escaping, it stops the worker for every run, and
+            # others (e.g. asyncio.CancelledError) leave this run waiting forever.
+            raise AgentError(
+                f"AgentExecutor {type(self.executor).__name__} raised "
+                f"{type(exc).__name__}: {exc}"
+            ) from exc
 
     async def _consume_executor(self, payload: Dict[str, Any]) -> Dict[str, Any]:
         """Consume one executor run; see ``ExecutorRunRecorder`` for the events."""
@@ -435,7 +447,7 @@ class DurableExecutorMixin:
         except AgentError as exc:
             failure = exc
             raise
-        except Exception as exc:  # noqa: BLE001
+        except BaseException as exc:  # noqa: BLE001
             failure = AgentError(
                 f"AgentExecutor {type(executor).__name__} raised "
                 f"{type(exc).__name__}: {exc}"
@@ -538,7 +550,7 @@ class DurableExecutorMixin:
         except AgentError as exc:
             failure = exc
             raise
-        except Exception as exc:  # noqa: BLE001
+        except BaseException as exc:  # noqa: BLE001
             failure = AgentError(
                 f"AgentExecutor {type(executor).__name__} raised "
                 f"{type(exc).__name__}: {exc}"

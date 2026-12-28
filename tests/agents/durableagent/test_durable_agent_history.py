@@ -1321,14 +1321,38 @@ class TestDurableAgent:
             "max_iterations_reached"
         )
 
-    def test_agent_workflow_exception_raises_agent_error(
+    def test_closing_a_waiting_workflow_does_not_fail_it(
         self, basic_durable_agent, mock_workflow_context
     ):
-        """Test that an exception in the workflow results in AgentError being raised."""
-        message = {"task": "Test task"}
+        """The runtime closes the generator of a run that it drops from memory."""
+        mock_workflow_context.call_activity = Mock(
+            side_effect=lambda activity, **_: _activity_method_name(activity)
+        )
+        workflow_gen = basic_durable_agent.agent_workflow(
+            mock_workflow_context, {"task": "Test task"}
+        )
+        while next(workflow_gen) != "call_llm":
+            pass
 
-        # Mock call_activity to raise an exception
-        test_exception = RuntimeError("Test workflow failure")
+        workflow_gen.close()  # raises if the workflow goes on after GeneratorExit
+
+    @pytest.mark.parametrize(
+        "test_exception, failure",
+        [
+            (RuntimeError("no model"), "failed: no model"),
+            (SystemExit(2), "failed: SystemExit: 2"),
+            (asyncio.CancelledError("stopped"), "failed: CancelledError: stopped"),
+            (KeyboardInterrupt(), "failed: KeyboardInterrupt: "),
+        ],
+    )
+    def test_agent_workflow_exception_raises_agent_error(
+        self, basic_durable_agent, mock_workflow_context, test_exception, failure
+    ):
+        """Any error in the workflow body fails the run with an AgentError.
+
+        An escaping SystemExit would stop the worker for every run.
+        """
+        message = {"task": "Test task"}
 
         def mock_call_activity(activity, **kwargs):
             activity_name = _activity_method_name(activity)
@@ -1368,6 +1392,7 @@ class TestDurableAgent:
         assert "TestDurableAgent" in str(exc_info.value)
         # Verify it's chained to the original exception
         assert exc_info.value.__cause__ == test_exception
+        assert str(exc_info.value).endswith(failure)
 
     @pytest.mark.parametrize(
         "memory_kwargs, expect_summarize",

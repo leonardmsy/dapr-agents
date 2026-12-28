@@ -79,6 +79,11 @@ def _result_text(result: Any) -> str:
         return str(result)
 
 
+def _error_result(agent_tool: AgentTool, message: str) -> Dict[str, Any]:
+    logger.warning("Tool %s failed: %s", agent_tool.name, message)
+    return {"content": [{"type": "text", "text": message}], "is_error": True}
+
+
 SkipLookup = Callable[[str, Mapping[str, Any]], Optional[str]]
 
 
@@ -97,9 +102,11 @@ def _to_sdk_tool(
                 # tool run on the event loop would block the others, so it runs
                 # in a worker thread instead.
                 result = await asyncio.to_thread(agent_tool.run, **(args or {}))
+        except SystemExit as exc:
+            # Escaping, it would stop the workflow worker for every run.
+            return _error_result(agent_tool, f"SystemExit: {exc}")
         except Exception as exc:  # noqa: BLE001 - reported to the model
-            logger.warning("Tool %s failed: %s", agent_tool.name, exc)
-            return {"content": [{"type": "text", "text": str(exc)}], "is_error": True}
+            return _error_result(agent_tool, str(exc))
         return {"content": [{"type": "text", "text": _result_text(result)}]}
 
     return SdkMcpTool(
@@ -266,7 +273,7 @@ class ToolGate:
         )
         try:
             outcome = await self._evaluate(context)
-        except Exception as exc:  # noqa: BLE001 - fail closed on hook errors
+        except (Exception, SystemExit) as exc:  # noqa: BLE001 - fail closed on hook errors
             logger.exception("before_tool_call hook failed for %s", name)
             return _deny(f"Tool call blocked: policy hook failed ({exc})")
         if isinstance(outcome, Skip) and self._is_bound(tool_name):
