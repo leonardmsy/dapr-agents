@@ -24,13 +24,10 @@ from dapr_agents.storage.vectorstores.chroma import ChromaVectorStore
 
 
 class PlainEmbedder(EmbedderBase):
-    """Embedder with nothing written for Chroma, like OpenAIEmbedder."""
+    """Embedder with only the method that every embedder must have."""
 
     def embed(self, input: List[str]) -> List[Any]:
         return [["document", text] for text in input]
-
-    def __call__(self, input: List[str]) -> List[Any]:
-        return self.embed(input)
 
 
 class QueryEmbedder(PlainEmbedder):

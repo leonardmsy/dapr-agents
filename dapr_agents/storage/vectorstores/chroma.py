@@ -32,11 +32,11 @@ class _ChromaEmbeddingFunction:
         self._embedder = embedder
 
     def __call__(self, input: List[str]) -> List[List[float]]:
-        return self._embedder(input)
+        return self._embedder.embed(input)
 
     def embed_query(self, input: List[str]) -> List[List[float]]:
         """Uses the embedder's own query embedding if it has one."""
-        embed_query = getattr(self._embedder, "embed_query", self._embedder)
+        embed_query = getattr(self._embedder, "embed_query", self._embedder.embed)
         return embed_query(input)
 
     def name(self) -> str:
