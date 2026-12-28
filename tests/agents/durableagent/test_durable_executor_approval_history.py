@@ -19,6 +19,7 @@ the old copy goes and this module takes its name.
 
 import asyncio
 import json
+from types import SimpleNamespace
 from typing import Any, Dict, List, Optional
 from unittest.mock import MagicMock, Mock, patch
 
@@ -567,6 +568,15 @@ class TestStreamingAndObserver:
         with patch.object(agent, "_build_stream_emitter", return_value="e") as build:
             assert agent._executor_stream_emitter("i", 2, stream_ctx) == "e"
         assert build.call_args.kwargs["turn"] == 3
+
+    def test_emitter_gets_the_activity_id(self):
+        events = [AgentEvent(type="complete", content={"role": "assistant"})]
+        agent = _make_agent(_ApprovalExecutor(events))
+        ctx = SimpleNamespace(workflow_id="i", task_id=3)
+        payload = {"task": "hi", "instance_id": "i", "stream_context": {"depth": 0}}
+        with patch.object(agent, "_build_stream_emitter") as build:
+            agent.run_executor(ctx, payload)
+        assert build.call_args.kwargs["activity_id"] == "i:3"
 
 
 # ---------------------------------------------------------------------------

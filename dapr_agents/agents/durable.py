@@ -3838,6 +3838,7 @@ class DurableAgent(DurableExecutorMixin, AgentBase):
                 if stream_ctx:
                     self._emit_non_streaming_stream(
                         stream_ctx=stream_ctx,
+                        activity_id=self._activity_id(ctx),
                         instance_id=instance_id,
                         turn=int(payload.get("turn", 0)),
                         phase=payload.get(STREAM_PHASE),
@@ -3848,6 +3849,7 @@ class DurableAgent(DurableExecutorMixin, AgentBase):
                 assistant_message = self._consume_llm_stream(
                     response=response,
                     stream_ctx=stream_ctx,
+                    activity_id=self._activity_id(ctx),
                     instance_id=instance_id,
                     turn=int(payload.get("turn", 0)),
                     phase=payload.get(STREAM_PHASE),
@@ -3886,6 +3888,7 @@ class DurableAgent(DurableExecutorMixin, AgentBase):
                     if stream_ctx:
                         self._emit_non_streaming_stream(
                             stream_ctx=stream_ctx,
+                            activity_id=self._activity_id(ctx),
                             instance_id=instance_id,
                             turn=int(payload.get("turn", 0)),
                             phase=payload.get(STREAM_PHASE),
@@ -4414,6 +4417,20 @@ class DurableAgent(DurableExecutorMixin, AgentBase):
         return None
 
     @staticmethod
+    def _activity_id(ctx: wf.WorkflowActivityContext) -> str:
+        """
+        Identify an activity call by an id that stays the same when Dapr runs it again.
+
+        Older sidecars send no ``task_execution_id``. The ``task_id``, which is only
+        unique in one workflow, then covers a redelivery, but not a retry.
+        """
+        execution_id = DurableAgent._task_execution_id(ctx)
+        if execution_id:
+            return execution_id
+        workflow_id = getattr(ctx, "workflow_id", "")
+        return f"{workflow_id}:{getattr(ctx, 'task_id', '')}"
+
+    @staticmethod
     def _find_recorded_message(entry: Any, message_id: str) -> Optional[Dict[str, Any]]:
         """Return the message with ``message_id`` from ``entry`` as a dict, if any."""
         for msg in reversed(getattr(entry, "messages", None) or []):
@@ -4671,6 +4688,7 @@ class DurableAgent(DurableExecutorMixin, AgentBase):
         instance_id: str,
         turn: int,
         phase: Optional[str],
+        activity_id: str = "",
     ) -> Optional[StreamEmitter]:
         """Resolve the listener for this session and wrap it in a ``StreamEmitter``.
 
@@ -4699,6 +4717,7 @@ class DurableAgent(DurableExecutorMixin, AgentBase):
             owns_listener=owns,
             agent_name=self.name,
             workflow_instance_id=instance_id,
+            activity_id=activity_id,
             turn=turn,
             root_instance_id=root_instance_id,
             parent_agent=stream_ctx.get("parent_agent"),
@@ -4718,11 +4737,13 @@ class DurableAgent(DurableExecutorMixin, AgentBase):
         instance_id: str,
         turn: int,
         phase: Optional[str],
+        activity_id: str = "",
     ) -> Dict[str, Any]:
         """Iterate a provider chunk stream through the configured listener."""
 
         emitter = self._build_stream_emitter(
             stream_ctx=stream_ctx,
+            activity_id=activity_id,
             instance_id=instance_id,
             turn=turn,
             phase=phase,
@@ -4747,11 +4768,13 @@ class DurableAgent(DurableExecutorMixin, AgentBase):
         phase: Optional[str],
         assistant_message: Dict[str, Any],
         metadata: Optional[Dict[str, Any]] = None,
+        activity_id: str = "",
     ) -> None:
         """Emit a uniform ``START + TURN_COMPLETE`` when no real streaming happened."""
 
         emitter = self._build_stream_emitter(
             stream_ctx=stream_ctx,
+            activity_id=activity_id,
             instance_id=instance_id,
             turn=turn,
             phase=phase,
@@ -5351,6 +5374,7 @@ class DurableAgent(DurableExecutorMixin, AgentBase):
             return
         self._publish_session_complete(
             stream_ctx=stream_ctx,
+            activity_id=self._activity_id(ctx),
             instance_id=instance_id,
             final_message=payload.get("final_message"),
         )
@@ -5433,6 +5457,7 @@ class DurableAgent(DurableExecutorMixin, AgentBase):
 
         emitter = self._build_stream_emitter(
             stream_ctx=stream_ctx,
+            activity_id=self._activity_id(ctx),
             instance_id=instance_id,
             turn=turn,
             phase=phase,
@@ -5551,6 +5576,7 @@ class DurableAgent(DurableExecutorMixin, AgentBase):
         self,
         *,
         stream_ctx: Dict[str, Any],
+        activity_id: str = "",
         instance_id: str,
         final_message: Optional[Dict[str, Any]],
     ) -> None:
@@ -5558,6 +5584,7 @@ class DurableAgent(DurableExecutorMixin, AgentBase):
 
         emitter = self._build_stream_emitter(
             stream_ctx=stream_ctx,
+            activity_id=activity_id,
             instance_id=instance_id,
             turn=0,
             phase=None,
