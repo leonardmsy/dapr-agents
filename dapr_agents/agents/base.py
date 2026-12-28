@@ -233,11 +233,7 @@ class AgentBase:
         ),
         RuntimeConfigKey.AGENT_MEMORY: ConfigFieldDescriptor(
             target_type=str,
-            setter=lambda agent, v: (
-                setattr(agent.memory, "store_name", str(v))
-                if hasattr(agent.memory, "store_name")
-                else None
-            ),
+            setter=lambda agent, v: agent._switch_memory_store(v),
         ),
         # OTel fields — setters mutate self._agent_observability
         RuntimeConfigKey.OTEL_SDK_DISABLED: ConfigFieldDescriptor(
@@ -1034,6 +1030,21 @@ class AgentBase:
             except Exception as e:
                 logger.warning(f"Config change callback failed for key '{key}': {e}")
 
+    def _switch_memory_store(self, store_name: Optional[str]) -> None:
+        """Point the conversation memory at another Dapr state store.
+
+        Memories that have no store name are left as they are.
+
+        Raises:
+            ValueError: If ``store_name`` is null or blank.
+        """
+        # Validated here because descriptor validators are skipped for null values.
+        store_name = validate_non_empty_string(store_name)
+        if isinstance(self.memory, ConversationDaprStateMemory):
+            self.memory.use_store(store_name)
+        elif hasattr(self.memory, "store_name"):
+            self.memory.store_name = store_name
+
     def _sync_metadata_after_config_update(self) -> None:
         """Re-register agent metadata in the registry after a config update."""
         if self.registry_state is None:
@@ -1059,6 +1070,12 @@ class AgentBase:
         if hasattr(meta, "llm") and meta.llm is not None and self.llm:
             meta.llm.provider = getattr(self.llm, "provider", "unknown")
             meta.llm.model = getattr(self.llm, "model", "unknown")
+
+        # Sync memory metadata
+        if meta.memory is not None and meta.memory.long_term is not None:
+            meta.memory.long_term.resource_name = getattr(
+                self.memory, "store_name", None
+            )
 
         try:
             self.register_agentic_system(metadata=meta)
