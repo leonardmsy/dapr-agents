@@ -21,6 +21,7 @@ import pytest
 
 from dapr_agents.tool.headers import with_tool_call_headers
 from dapr_agents.tool.http.client import DaprHTTPClient, _parse_bool_env
+from dapr_agents.types import ToolError
 
 
 class TestParseBoolEnv:
@@ -267,6 +268,19 @@ class TestDaprHTTPClient:
 
         assert "Authorization" in caplog.text
         assert "secret-token" not in caplog.text
+
+    @patch.dict(os.environ, {"DAPR_AGENTS_OTEL_ENABLED": "false"}, clear=False)
+    def test_error_for_an_invalid_header_leaves_out_its_value(self):
+        client = DaprHTTPClient(
+            http_endpoint="https://api.example.com",
+            path="items",
+            headers={"Authorization": "Bearer secret-token\n"},
+        )
+
+        with pytest.raises(ToolError, match="invalid name or value") as error:
+            client.do_http_request(payload={})
+
+        assert "secret-token" not in str(error.value)
 
 
 if __name__ == "__main__":

@@ -153,15 +153,21 @@ class DaprHTTPClient(BaseModel):
         )
 
         headers = merge_headers(self.headers, get_tool_call_headers())
-        match verb.upper():
-            case "GET":
-                response = requests.get(url=str(url), headers=headers)
-            case "POST":
-                response = requests.post(url=str(url), headers=headers, json=payload)
-            case _:
-                raise ValueError(
-                    f"Value for 'verb' not in expected format ['GET'|'POST']: {verb}"
-                )
+        try:
+            match verb.upper():
+                case "GET":
+                    response = requests.get(url=str(url), headers=headers)
+                case "POST":
+                    response = requests.post(
+                        url=str(url), headers=headers, json=payload
+                    )
+                case _:
+                    raise ValueError(
+                        f"Value for 'verb' not in expected format ['GET'|'POST']: {verb}"
+                    )
+        except requests.exceptions.InvalidHeader:
+            # The original error quotes the header value, which may be a credential.
+            raise ToolError("A request header has an invalid name or value.") from None
 
         logger.debug(
             f"Request returned status code '{response.status_code}' and '{response.text}'"
