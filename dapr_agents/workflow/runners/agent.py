@@ -577,9 +577,9 @@ class AgentRunner(WorkflowRunner):
         )
         try:
             asyncio.get_running_loop()
-            return self._run_coro_in_new_loop_thread(coro)
         except RuntimeError:
             return asyncio.run(coro)
+        return self._run_coro_in_new_loop_thread(coro)
 
     def workflow(
         self,
