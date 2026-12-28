@@ -16,7 +16,7 @@
 import asyncio
 import threading
 from pathlib import Path
-from typing import Callable, List
+from typing import Callable, List, Optional
 from unittest.mock import MagicMock
 
 import pytest
@@ -57,7 +57,7 @@ def script_named_in(cmd: str, workspace: Path) -> Path:
 def echo_script(workspace: Path) -> Callable[[str], ExecResult]:
     """Stands in for ``exec_run``: the output is the script's own source."""
 
-    def exec_run(cmd: str) -> ExecResult:
+    def exec_run(cmd: str, workdir: Optional[str] = None) -> ExecResult:
         return ExecResult(0, script_named_in(cmd, workspace).read_bytes())
 
     return exec_run
@@ -76,7 +76,7 @@ class TestExecute:
         both_scripts_written = threading.Barrier(2, timeout=RENDEZVOUS_TIMEOUT)
         run_script = echo_script(tmp_path)
 
-        def exec_run(cmd: str) -> ExecResult:
+        def exec_run(cmd: str, workdir: Optional[str] = None) -> ExecResult:
             both_scripts_written.wait()
             return run_script(cmd)
 
@@ -115,7 +115,7 @@ class TestExecute:
     async def test_result_is_kept_when_the_script_cannot_be_removed(
         self, executor: DockerCodeExecutor, container: MagicMock, tmp_path: Path
     ) -> None:
-        def exec_run(cmd: str) -> ExecResult:
+        def exec_run(cmd: str, workdir: Optional[str] = None) -> ExecResult:
             script = script_named_in(cmd, tmp_path)
             script.unlink()
             script.mkdir()  # unlink() refuses to remove a directory
@@ -126,3 +126,68 @@ class TestExecute:
         [result] = await executor.execute(request_for("print(1)"))
 
         assert result.output == "done"
+
+
+class TestAutoCleanup:
+    @staticmethod
+    def executor_with(access_mode: str, workspace: Path) -> DockerCodeExecutor:
+        return DockerCodeExecutor(
+            host_workspace=str(workspace),
+            auto_cleanup=True,
+            volume_access_mode=access_mode,
+        )
+
+    @pytest.mark.asyncio
+    async def test_deletes_the_files_of_the_call_and_nothing_else(
+        self, container: MagicMock, tmp_path: Path
+    ) -> None:
+        (tmp_path / "mine.txt").write_text("keep")
+        run_script = echo_script(tmp_path)
+        workdirs = set()
+
+        def exec_run(cmd: str, workdir: Optional[str] = None) -> ExecResult:
+            (tmp_path / Path(workdir).name / "made-by-snippet").touch()
+            workdirs.add(workdir)
+            return run_script(cmd)
+
+        container.exec_run.side_effect = exec_run
+        executor = self.executor_with("rw", tmp_path)
+
+        [first] = await executor.execute(request_for("first"))
+        [second] = await executor.execute(request_for("second"))
+
+        assert [first.output, second.output] == ["first", "second"]
+        assert len(workdirs) == 2
+        assert [path.name for path in tmp_path.iterdir()] == ["mine.txt"]
+
+    @pytest.mark.asyncio
+    async def test_read_only_calls_run_in_the_workspace_itself(
+        self, container: MagicMock, tmp_path: Path
+    ) -> None:
+        (tmp_path / "mine.txt").write_text("keep")
+        container.exec_run.side_effect = echo_script(tmp_path)
+
+        [result] = await self.executor_with("ro", tmp_path).execute(request_for("hi"))
+
+        assert result.output == "hi"
+        assert container.exec_run.call_args.kwargs["workdir"] is None
+        assert [path.name for path in tmp_path.iterdir()] == ["mine.txt"]
+
+    @pytest.mark.asyncio
+    async def test_result_is_kept_when_the_files_cannot_be_removed(
+        self,
+        container: MagicMock,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        container.exec_run.side_effect = echo_script(tmp_path)
+        monkeypatch.setattr(
+            "dapr_agents.executors.docker.shutil.rmtree",
+            MagicMock(side_effect=PermissionError("owned by root")),
+        )
+
+        [result] = await self.executor_with("rw", tmp_path).execute(request_for("hi"))
+
+        assert result.output == "hi"
+        assert "owned by root" in caplog.text

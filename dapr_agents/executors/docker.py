@@ -70,7 +70,11 @@ class DockerCodeExecutor(CodeExecutorBase):
     )
     auto_cleanup: bool = Field(
         default=False,
-        description="Automatically clean up the workspace after execution.",
+        description=(
+            "With 'rw' access, run each call in a new directory inside the workspace "
+            "and delete that directory afterwards. Snippets reach the other workspace "
+            "files as /workspace/<name>."
+        ),
     )
     volume_access_mode: Literal["ro", "rw"] = Field(
         default="ro", description="Access mode for the workspace volume."
@@ -189,8 +193,17 @@ class DockerCodeExecutor(CodeExecutorBase):
 
         self.validate_snippets(request.snippets)
         results = []
+        run_directory: Optional[Path] = None
 
         try:
+            if self.auto_cleanup and self.volume_access_mode == "rw":
+                run_directory = self._create_run_directory()
+            workdir = (
+                f"{self.container_workspace}/{run_directory.name}"
+                if run_directory
+                else None
+            )
+
             for snippet in request.snippets:
                 if snippet.language == "python":
                     required_packages = self._extract_imports(snippet.code)
@@ -205,7 +218,9 @@ class DockerCodeExecutor(CodeExecutorBase):
                     cmd = (
                         f"timeout {self.execution_timeout} {interpreter} {script_path}"
                     )
-                    exec_result = await asyncio.to_thread(self.container.exec_run, cmd)
+                    exec_result = await asyncio.to_thread(
+                        self.container.exec_run, cmd, workdir=workdir
+                    )
 
                 exit_code = exec_result.exit_code
                 output = exec_result.output
@@ -223,18 +238,34 @@ class DockerCodeExecutor(CodeExecutorBase):
             results.append(ExecutionResult(status="error", output=str(e), exit_code=1))
 
         finally:
-            if self.auto_cleanup:
-                if os.path.exists(self.resolved_host_workspace):
-                    shutil.rmtree(self.resolved_host_workspace, ignore_errors=True)
-                    logger.info(
-                        f"Temporary workspace {self.resolved_host_workspace} cleaned up."
-                    )
+            if run_directory:
+                self._remove_run_directory(run_directory)
 
             if self.auto_remove:
                 self.container.stop()
                 logger.info(f"Container {self.container.id} stopped.")
 
         return results
+
+    def _create_run_directory(self) -> Path:
+        """
+        Creates the directory in the workspace where the snippets of one call run.
+
+        The workspace itself can't be deleted after a call: it may hold the user's
+        files and the scripts of other calls, and the container has it mounted.
+        Only the snippets write here. They can replace the directory with a link, so
+        the host must not write to it.
+        """
+        run_directory = Path(self.resolved_host_workspace, f"run-{uuid.uuid4().hex}")
+        run_directory.mkdir()
+        return run_directory
+
+    def _remove_run_directory(self, run_directory: Path) -> None:
+        """Deletes the files of one call, keeping its results if that fails."""
+        try:
+            shutil.rmtree(run_directory)
+        except OSError as e:
+            logger.warning(f"Failed to remove run directory {run_directory}: {e}")
 
     @contextmanager
     def _script_file(self, snippet: CodeSnippet) -> Iterator[str]:
