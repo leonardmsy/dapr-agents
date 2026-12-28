@@ -937,16 +937,21 @@ class TestExecutorObserverLifecycle:
         assert is_root_agent_invocation() is True
 
     @pytest.mark.parametrize("consumer", ["new", "legacy"])
-    @pytest.mark.parametrize("error", [RuntimeError("stream failed"), SystemExit(2)])
+    @pytest.mark.parametrize(
+        "error", [RuntimeError("stream failed"), SystemExit(2), KeyboardInterrupt()]
+    )
     def test_stream_closed_and_observer_finished_when_iteration_fails(
         self, consumer, error
     ):
+        from opentelemetry.trace import StatusCode
+
         from dapr_agents.observability.utils import is_root_agent_invocation
 
         partial = AgentEvent(type="message", content={"content": "partial"})
         stream = _FailingStream(partial, error)
-        self._run(consumer, _StreamExecutor(stream=stream), AgentError)
+        observer = self._run(consumer, _StreamExecutor(stream=stream), AgentError)
         assert stream.closed is True
+        assert observer._span.status.status_code == StatusCode.ERROR
         assert is_root_agent_invocation() is True
 
     @pytest.mark.parametrize("consumer", ["new", "legacy"])
