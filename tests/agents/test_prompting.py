@@ -12,6 +12,7 @@
 #
 """Tests for the system prompt that agents build from their profile."""
 
+import json
 from datetime import datetime
 from unittest.mock import patch
 
@@ -53,6 +54,16 @@ def test_system_prompt_states_the_date_of_the_request(template_format: str) -> N
         prompt = _system_prompt(helper)
 
     assert prompt.startswith("# Today's date is: January 02, 2030\n")
+
+
+def test_dumped_template_has_the_date_as_text() -> None:
+    template = PromptingAgentBase().prompt_template
+
+    with patch("dapr_agents.agents.prompting.datetime") as clock:
+        clock.now.return_value = datetime(2030, 1, 2)
+        dump = json.loads(template.model_dump_json())
+
+    assert dump["pre_filled_variables"]["current_date"] == "January 02, 2030"
 
 
 @pytest.mark.parametrize(
