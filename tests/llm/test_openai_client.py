@@ -17,11 +17,14 @@ From openai 3 on, the SDK's HTTP client is HTTPX2, and it rejects an ``httpx.Tim
 ``TypeError``. ``openai.Timeout`` is the timeout type of whichever SDK version is installed.
 """
 
-from typing import Any, Union
+from typing import Any, Optional, Union
+from unittest.mock import patch
 
 import openai
 import pytest
+from openai.types.chat import ChatCompletion
 
+from dapr_agents.llm.openai.chat import OpenAIChatClient
 from dapr_agents.llm.openai.client.azure import AzureOpenAIClient
 from dapr_agents.llm.openai.client.openai import OpenAIClient
 from dapr_agents.llm.utils import HTTPHelper
@@ -62,3 +65,45 @@ def test_azure_openai_client_builds_with_the_configured_timeout(
         timeout=timeout,
     ).get_client()
     assert client.timeout == expected
+
+
+def _timeout_sent_with_request(client: OpenAIChatClient, **request_options: Any) -> Any:
+    reply = ChatCompletion.model_validate(
+        {
+            "id": "chatcmpl-1",
+            "object": "chat.completion",
+            "created": 12345,
+            "model": "gpt-4o",
+            "choices": [
+                {
+                    "index": 0,
+                    "message": {"role": "assistant", "content": "Hi"},
+                    "finish_reason": "stop",
+                }
+            ],
+        }
+    )
+    with patch.object(
+        client.client.chat.completions, "create", return_value=reply
+    ) as create:
+        client.generate("Hi", **request_options)
+    return create.call_args.kwargs["timeout"]
+
+
+@pytest.mark.parametrize(("timeout", "expected"), TIMEOUTS)
+def test_chat_request_uses_the_client_timeout(
+    timeout: Union[int, float, dict[str, Any]], expected: openai.Timeout
+) -> None:
+    client = OpenAIChatClient(api_key="test-key", timeout=timeout)
+    assert openai.Timeout(_timeout_sent_with_request(client)) == expected
+
+
+@pytest.mark.parametrize(
+    ("timeout", "expected"), [*TIMEOUTS, (None, openai.Timeout(None))]
+)
+def test_chat_request_timeout_overrides_the_client_timeout(
+    timeout: Optional[Union[int, float, dict[str, Any]]], expected: openai.Timeout
+) -> None:
+    client = OpenAIChatClient(api_key="test-key", timeout=99)
+    sent_timeout = _timeout_sent_with_request(client, timeout=timeout)
+    assert openai.Timeout(sent_timeout) == expected
