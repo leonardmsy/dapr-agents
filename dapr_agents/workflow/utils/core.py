@@ -14,14 +14,19 @@
 import asyncio
 import inspect
 import logging
+import math
 import signal
+import time
+import uuid
 from contextlib import closing
 from dataclasses import asdict, is_dataclass
 from typing import Any, Callable, Dict, Optional, Type
 import dapr.ext.workflow as wf
+import grpc
+from dapr.clients import DaprClient
 from dapr.ext.workflow import DaprWorkflowContext
 from dapr_agents.tool.workflow.agent_tool import agent_workflow_id
-from dapr_agents.tool.utils.function_calling import sanitize_openai_tool_name
+from dapr_agents.types.exceptions import DaprRuntimeVersionNotSupportedError
 
 # Preserve the existing import path for the model helpers in dapr_agents.utils.models.
 from dapr_agents.utils.models import (
@@ -29,6 +34,8 @@ from dapr_agents.utils.models import (
     is_supported_model,
     is_supported_model_instance,
 )
+from dapr_agents.utils.semver import is_version_supported
+from dapr_agents.workflow.utils.default_timeout import DefaultTimeoutInterceptor
 
 logger = logging.getLogger(__name__)
 
@@ -60,32 +67,6 @@ def _registry_lookup(agent_name: str, registry: Any) -> Dict[str, Any]:
         return meta.get("agent", {}) if isinstance(meta, dict) else {}
     except Exception:
         return {}
-
-
-class _TriggerWorkflow:
-    """
-    Callable workflow that triggers a target agent as a child workflow.
-    """
-
-    def __init__(
-        self,
-        trigger_name: str,
-        workflow_name: str,
-        input: Any,
-        app_id: str,
-    ) -> None:
-        self.__name__ = trigger_name
-        self._workflow_name = workflow_name
-        self._input = input
-        self._app_id = app_id
-
-    def __call__(self, ctx: DaprWorkflowContext) -> Any:
-        result = yield ctx.call_child_workflow(
-            workflow=self._workflow_name,
-            input=self._input,
-            app_id=self._app_id,
-        )
-        return result
 
 
 def _resolve_registry(
@@ -165,12 +146,13 @@ def trigger_agent(
     timeout_in_seconds: int = 120,
     framework: Optional[str] = None,
     registry: Optional[Any] = None,
-) -> Any:
+) -> Optional[str]:
     """
     Trigger a DurableAgent and block until it completes. No workflow boilerplate needed.
 
-    Handles WorkflowRuntime lifecycle, workflow registration, scheduling, and waiting
-    internally. The caller only needs the agent name and the Dapr app ID.
+    Schedules the agent's workflow directly on the agent's Dapr app and waits for it.
+    The caller only needs the agent name and the Dapr app ID, and runs no workflow
+    worker of its own. Safe to call from several threads or replicas at once.
 
         result = trigger_agent("WeatherAgent", input={...}, app_id="weather-agent")
 
@@ -182,14 +164,23 @@ def trigger_agent(
         input: Payload to send to the agent.
         app_id: Dapr app ID of the app running the target agent. Looked up from
             registry if not provided.
-        timeout_in_seconds: How long to wait for completion (default 120s).
+        timeout_in_seconds: How long to wait for completion (default 120s), or 0 to
+            wait forever.
         framework: Optional framework name override. Looked up from registry if not
             provided (defaults to "agents" if registry also has no entry).
         registry: Optional registry object (e.g. DaprInfra) used to look up app_id
             and framework when they are not supplied explicitly.
 
     Returns:
-        The serialized output from the agent workflow.
+        The serialized output from the agent workflow, or None if it did not finish
+        within the timeout.
+
+    Raises:
+        DaprRuntimeVersionNotSupportedError: If the sidecar runs Dapr older than 1.19.
+        grpc.RpcError: If Dapr can't start the run, for example because the agent's
+            app is not running.
+        TimeoutError: If the sidecar doesn't become healthy. This check comes before
+            ``timeout_in_seconds`` starts.
     """
     app_id, framework = _resolve_registry(name, app_id, framework, registry)
 
@@ -201,42 +192,108 @@ def trigger_agent(
 
     workflow_name = agent_workflow_id(name, framework=framework)
 
-    # Name follows the dapr.agents.<name>.<suffix> convention:
-    #   dapr.agents.<name>.workflow      — primary agent workflow
-    #   dapr.agents.<name>.broadcast     — fanout broadcast handler
-    #   dapr.agents.<name>.orchestration — multi-agent coordination
-    #   dapr.agents.<name>.trigger       — caller-side trigger wrapper (this one)
-    sanitized = sanitize_openai_tool_name(name)
-    framework_prefix = framework or "agents"
-    trigger_name = f"dapr.{framework_prefix}.{sanitized}.trigger"
+    _require_cross_app_scheduling()
 
-    trigger = _TriggerWorkflow(trigger_name, workflow_name, input, app_id)
-
-    wfr = wf.WorkflowRuntime()
-    wfr.register_workflow(trigger)
-    wfr.start()
-
+    instance_id = uuid.uuid4().hex
     try:
-        with closing(wf.DaprWorkflowClient()) as client:
-            instance_id = client.schedule_new_workflow(workflow=trigger)
-            try:
-                state = client.wait_for_workflow_completion(
-                    instance_id=instance_id,
-                    timeout_in_seconds=timeout_in_seconds,
-                    fetch_payloads=True,
-                )
-            except TimeoutError:
-                logger.warning(
-                    "trigger_agent('%s') timed out after %ds (instance_id=%s). "
-                    "The workflow may still be running.",
-                    name,
-                    timeout_in_seconds,
-                    instance_id,
-                )
-                return None
-        return state.serialized_output if state is not None else None
-    finally:
-        wfr.shutdown()
+        return _run_on_app(
+            app_id, workflow_name, input, instance_id, timeout_in_seconds
+        )
+    except TimeoutError:
+        logger.warning(
+            "trigger_agent('%s') timed out after %ds (instance_id=%s). "
+            "The workflow may still be running.",
+            name,
+            timeout_in_seconds,
+            instance_id,
+        )
+        return None
+
+
+def _require_cross_app_scheduling() -> None:
+    """
+    Raise if the sidecar can't schedule a workflow on another app.
+
+    Runtimes before 1.19 ignore the target app ID and schedule on the caller's own
+    app, where no worker runs the agent, so the call could only time out.
+    """
+    with DaprClient() as client:
+        metadata = client.get_metadata()
+    runtime_version = metadata.extended_metadata.get("daprRuntimeVersion")
+    if isinstance(runtime_version, str) and not is_version_supported(
+        runtime_version, ">=1.19.0"
+    ):
+        raise DaprRuntimeVersionNotSupportedError(
+            f"trigger_agent needs Dapr runtime 1.19 or later, the sidecar runs "
+            f"{runtime_version}. Scheduling a workflow on another app needs 1.19."
+        )
+
+
+def _run_on_app(
+    app_id: str,
+    workflow_name: str,
+    input: Any,
+    instance_id: str,
+    timeout_in_seconds: int,
+) -> Optional[str]:
+    """
+    Run a workflow on another app and return its serialized output.
+
+    Raises TimeoutError if scheduling and running together exceed the timeout. As in
+    the Dapr SDK, a timeout of 0 waits forever.
+    """
+    started_at = time.monotonic()
+    with closing(_open_workflow_client(timeout_in_seconds)) as client:
+        try:
+            client.schedule_new_workflow(
+                workflow=workflow_name,
+                input=input,
+                instance_id=instance_id,
+                app_id=app_id,
+            )
+        except grpc.RpcError as error:
+            if _is_timeout(error, timeout_in_seconds, started_at):
+                raise TimeoutError("Timed out scheduling the workflow") from error
+            raise
+        state = client.wait_for_workflow_completion(
+            instance_id=instance_id,
+            timeout_in_seconds=_remaining_seconds(timeout_in_seconds, started_at),
+            fetch_payloads=True,
+            app_id=app_id,
+        )
+    return state.serialized_output if state is not None else None
+
+
+def _is_timeout(
+    error: grpc.RpcError, timeout_in_seconds: int, started_at: float
+) -> bool:
+    """
+    Tell whether a scheduling error means that the caller's time ran out.
+
+    The sidecar can cancel the call just before gRPC reports the deadline, so
+    CANCELLED counts too once the time is spent. The SDK does the same for its waits.
+    """
+    if not timeout_in_seconds:
+        return False
+    if error.code() == grpc.StatusCode.CANCELLED:
+        return time.monotonic() - started_at >= timeout_in_seconds
+    return error.code() == grpc.StatusCode.DEADLINE_EXCEEDED
+
+
+def _open_workflow_client(timeout_in_seconds: int) -> wf.DaprWorkflowClient:
+    if not timeout_in_seconds:
+        return wf.DaprWorkflowClient()
+    return wf.DaprWorkflowClient(
+        interceptors=[DefaultTimeoutInterceptor(timeout_in_seconds)]
+    )
+
+
+def _remaining_seconds(timeout_in_seconds: int, started_at: float) -> int:
+    """Return the whole seconds left, at least 1 because the SDK reads 0 as no timeout."""
+    if not timeout_in_seconds:
+        return 0
+    elapsed = time.monotonic() - started_at
+    return max(1, math.ceil(timeout_in_seconds - elapsed))
 
 
 def is_valid_routable_model(obj: Any) -> bool:

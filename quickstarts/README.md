@@ -164,7 +164,7 @@ Then, in a second terminal, choose one of the two trigger options below dependin
 
 ## Option A — Standalone trigger (`trigger_agent`)
 
-Use this when you want to fire-and-wait from a plain Python script. `trigger_agent` handles the `WorkflowRuntime` lifecycle, registration, scheduling, and waiting internally.
+Use this when you want to fire-and-wait from a plain Python script. `trigger_agent` handles scheduling and waiting internally. It needs Dapr runtime 1.19 or later.
 
 **Terminal 2:**
 
@@ -172,7 +172,7 @@ Use this when you want to fire-and-wait from a plain Python script. `trigger_age
 uv run dapr run --app-id workflow-trigger --dapr-http-port 3501 -- python 02_durable_agent_trigger.py
 ```
 
-`trigger_agent` registers a short-lived wrapper workflow, schedules it against the WeatherAgent’s Dapr app (`app_id="weather-agent"`), blocks until it completes, and returns the serialized output — all in one call.
+`trigger_agent` schedules the agent’s workflow on the WeatherAgent’s Dapr app (`app_id="weather-agent"`), blocks until it completes, and returns the serialized output — all in one call.
 
 ---
 
@@ -199,7 +199,7 @@ The agent starts its workflow runtime and waits for external triggers. When trig
 
 1. `runner.workflow(agent)` initializes the Dapr Workflow runtime and registers the agent’s workflows and activities.
 2. No pub/sub subscriptions and no HTTP routes are created — the agent is only reachable via the Dapr Workflow API or from other Dapr workflows.
-3. **Option A** (`trigger_agent`): spins up a temporary local `WorkflowRuntime`, registers a wrapper workflow, schedules it, waits for completion, then shuts the runtime down.
+3. **Option A** (`trigger_agent`): schedules the agent’s workflow directly on the agent’s app and waits for completion. The calling script runs no workflow worker of its own.
 4. **Option B** (`call_agent`): yields a child-workflow Task from within a parent `@wfr.workflow`; the parent workflow’s runtime provides the durability.
 5. `wait_for_shutdown()` in the agent keeps its process running until a shutdown signal is received.
 

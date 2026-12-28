@@ -13,10 +13,19 @@
 
 from __future__ import annotations
 
-from unittest.mock import MagicMock, create_autospec, patch
+import threading
+from concurrent.futures import ThreadPoolExecutor
+from functools import partial
+from types import SimpleNamespace
+from typing import Callable, Iterator
+from unittest.mock import ANY, MagicMock, create_autospec, patch
 
+import dapr.ext.workflow as wf
+import grpc
 import pytest
 
+from dapr_agents.types.exceptions import DaprRuntimeVersionNotSupportedError
+from dapr_agents.workflow.utils import core
 from dapr_agents.workflow.utils.core import call_agent, trigger_agent
 from tests.conftest import RealDaprWorkflowClient
 
@@ -139,144 +148,199 @@ def test_call_agent_explicit_app_id_overrides_registry():
 # ---------------------------------------------------------------------------
 
 
-def _make_wf_mocks():
-    """Return (mock_wfr, mock_client, mock_state) and patch dapr.ext.workflow."""
-    mock_state = MagicMock()
-    mock_state.runtime_status.name = "COMPLETED"
-    mock_state.serialized_output = '{"answer": "Sunny"}'
+class _SchedulingError(grpc.RpcError):
+    def __init__(self, status: grpc.StatusCode) -> None:
+        self._status = status
 
-    mock_client = create_autospec(RealDaprWorkflowClient, instance=True)
-    mock_client.schedule_new_workflow.return_value = "instance-123"
-    mock_client.wait_for_workflow_completion.return_value = mock_state
-
-    mock_wfr = MagicMock()
-
-    return mock_wfr, mock_client, mock_state
+    def code(self) -> grpc.StatusCode:
+        return self._status
 
 
-def test_trigger_agent_registers_and_starts_runtime():
-    mock_wfr, mock_client, mock_state = _make_wf_mocks()
-
-    with (
-        patch("dapr.ext.workflow.WorkflowRuntime", return_value=mock_wfr),
-        patch("dapr.ext.workflow.DaprWorkflowClient", return_value=mock_client),
-    ):
-        trigger_agent("WeatherAgent", input={}, app_id="weather-agent")
-
-    mock_wfr.register_workflow.assert_called_once()
-    mock_wfr.start.assert_called_once()
+@pytest.fixture
+def workflow_client(monkeypatch) -> MagicMock:
+    """The client ``trigger_agent`` opens; its workflow completes immediately."""
+    client = create_autospec(RealDaprWorkflowClient, instance=True)
+    client.wait_for_workflow_completion.return_value = SimpleNamespace(
+        serialized_output='{"answer": "Sunny"}'
+    )
+    monkeypatch.setattr(wf, "DaprWorkflowClient", lambda **_: client)
+    return client
 
 
-def test_trigger_agent_schedules_workflow():
-    mock_wfr, mock_client, mock_state = _make_wf_mocks()
+@pytest.fixture
+def set_runtime_version(monkeypatch) -> Callable[[str], None]:
+    """Make the sidecar report the given Dapr runtime version."""
 
-    with (
-        patch("dapr.ext.workflow.WorkflowRuntime", return_value=mock_wfr),
-        patch("dapr.ext.workflow.DaprWorkflowClient", return_value=mock_client),
-    ):
-        trigger_agent("WeatherAgent", input={}, app_id="weather-agent")
+    def _set(version: str) -> None:
+        client = MagicMock()
+        metadata = client.__enter__.return_value.get_metadata.return_value
+        metadata.extended_metadata = {"daprRuntimeVersion": version}
+        monkeypatch.setattr(core, "DaprClient", lambda: client)
 
-    mock_client.schedule_new_workflow.assert_called_once()
+    return _set
 
 
-def test_trigger_agent_waits_for_completion():
-    mock_wfr, mock_client, mock_state = _make_wf_mocks()
+@pytest.fixture
+def unresponsive_sidecar(monkeypatch) -> Iterator[None]:
+    """Point the real client at a server that accepts calls but never answers."""
+    shutting_down = threading.Event()
 
-    with (
-        patch("dapr.ext.workflow.WorkflowRuntime", return_value=mock_wfr),
-        patch("dapr.ext.workflow.DaprWorkflowClient", return_value=mock_client),
-    ):
-        trigger_agent(
-            "WeatherAgent", input={}, app_id="weather-agent", timeout_in_seconds=60
-        )
+    def _never_answer(_request, _context) -> bytes:
+        shutting_down.wait()
+        return b""
 
-    mock_client.wait_for_workflow_completion.assert_called_once_with(
-        instance_id="instance-123",
-        timeout_in_seconds=60,
-        fetch_payloads=True,
+    class _Handler(grpc.GenericRpcHandler):
+        def service(self, _handler_call_details):
+            return grpc.unary_unary_rpc_method_handler(_never_answer)
+
+    server = grpc.server(ThreadPoolExecutor(max_workers=1), handlers=[_Handler()])
+    port = server.add_insecure_port("127.0.0.1:0")
+    server.start()
+    monkeypatch.setattr(
+        wf,
+        "DaprWorkflowClient",
+        partial(RealDaprWorkflowClient, host="127.0.0.1", port=str(port)),
+    )
+    yield
+    shutting_down.set()
+    server.stop(grace=None)
+
+
+def test_trigger_agent_schedules_agent_workflow_on_agent_app(workflow_client):
+    trigger_agent("WeatherAgent", input={"task": "test"}, app_id="weather-agent")
+
+    workflow_client.schedule_new_workflow.assert_called_once_with(
+        workflow="dapr.agents.WeatherAgent.workflow",
+        input={"task": "test"},
+        instance_id=ANY,
+        app_id="weather-agent",
     )
 
 
-def test_trigger_agent_shuts_down_on_success():
-    mock_wfr, mock_client, mock_state = _make_wf_mocks()
+def test_trigger_agent_waits_for_scheduled_run_on_agent_app(workflow_client):
+    trigger_agent(
+        "WeatherAgent", input={}, app_id="weather-agent", timeout_in_seconds=60
+    )
 
-    with (
-        patch("dapr.ext.workflow.WorkflowRuntime", return_value=mock_wfr),
-        patch("dapr.ext.workflow.DaprWorkflowClient", return_value=mock_client),
-    ):
+    scheduled = workflow_client.schedule_new_workflow.call_args.kwargs
+    workflow_client.wait_for_workflow_completion.assert_called_once_with(
+        instance_id=scheduled["instance_id"],
+        timeout_in_seconds=60,
+        fetch_payloads=True,
+        app_id="weather-agent",
+    )
+
+
+def test_trigger_agent_starts_no_local_worker(workflow_client, monkeypatch):
+    """Dapr can hand a run to any worker of the caller's app, so a worker started
+    for one call could pick up the run of another."""
+    start_worker = MagicMock()
+    monkeypatch.setattr(wf, "WorkflowRuntime", start_worker)
+
+    trigger_agent("WeatherAgent", input={}, app_id="weather-agent")
+
+    start_worker.assert_not_called()
+
+
+def test_trigger_agent_closes_client_on_success(workflow_client):
+    trigger_agent("WeatherAgent", input={}, app_id="weather-agent")
+
+    workflow_client.close.assert_called_once_with()
+
+
+def test_trigger_agent_closes_client_on_exception(workflow_client):
+    workflow_client.schedule_new_workflow.side_effect = RuntimeError("no sidecar")
+
+    with pytest.raises(RuntimeError, match="no sidecar"):
         trigger_agent("WeatherAgent", input={}, app_id="weather-agent")
 
-    mock_wfr.shutdown.assert_called_once()
+    workflow_client.close.assert_called_once_with()
 
 
-def test_trigger_agent_shuts_down_on_exception():
-    mock_wfr, mock_client, _ = _make_wf_mocks()
-    mock_client.wait_for_workflow_completion.side_effect = RuntimeError("timeout")
+def test_trigger_agent_timeout_logs_warning_and_returns_none(workflow_client):
+    workflow_client.wait_for_workflow_completion.side_effect = TimeoutError("timed out")
 
-    with (
-        patch("dapr.ext.workflow.WorkflowRuntime", return_value=mock_wfr),
-        patch("dapr.ext.workflow.DaprWorkflowClient", return_value=mock_client),
-    ):
-        with pytest.raises(RuntimeError):
-            trigger_agent("WeatherAgent", input={}, app_id="weather-agent")
-
-    # shutdown must still be called even when an exception is raised
-    mock_wfr.shutdown.assert_called_once()
-
-
-def test_trigger_agent_closes_client_on_success():
-    mock_wfr, mock_client, _ = _make_wf_mocks()
-
-    with (
-        patch("dapr.ext.workflow.WorkflowRuntime", return_value=mock_wfr),
-        patch("dapr.ext.workflow.DaprWorkflowClient", return_value=mock_client),
-    ):
-        trigger_agent("WeatherAgent", input={}, app_id="weather-agent")
-
-    mock_client.close.assert_called_once_with()
-
-
-def test_trigger_agent_closes_client_on_exception():
-    mock_wfr, mock_client, _ = _make_wf_mocks()
-    mock_client.schedule_new_workflow.side_effect = RuntimeError("no sidecar")
-
-    with (
-        patch("dapr.ext.workflow.WorkflowRuntime", return_value=mock_wfr),
-        patch("dapr.ext.workflow.DaprWorkflowClient", return_value=mock_client),
-    ):
-        with pytest.raises(RuntimeError, match="no sidecar"):
-            trigger_agent("WeatherAgent", input={}, app_id="weather-agent")
-
-    mock_client.close.assert_called_once_with()
-
-
-def test_trigger_agent_timeout_logs_warning_and_returns_none():
-    mock_wfr, mock_client, _ = _make_wf_mocks()
-    mock_client.wait_for_workflow_completion.side_effect = TimeoutError("timed out")
-
-    with (
-        patch("dapr.ext.workflow.WorkflowRuntime", return_value=mock_wfr),
-        patch("dapr.ext.workflow.DaprWorkflowClient", return_value=mock_client),
-        patch("dapr_agents.workflow.utils.core.logger") as mock_logger,
-    ):
+    with patch("dapr_agents.workflow.utils.core.logger") as mock_logger:
         result = trigger_agent(
             "WeatherAgent", input={}, app_id="weather-agent", timeout_in_seconds=5
         )
 
     assert result is None
     mock_logger.warning.assert_called_once()
-    mock_wfr.shutdown.assert_called_once()
 
 
-def test_trigger_agent_returns_serialized_output():
-    mock_wfr, mock_client, mock_state = _make_wf_mocks()
-    mock_state.serialized_output = '{"answer": "Sunny"}'
+@pytest.mark.timeout(10)
+def test_trigger_agent_timeout_covers_scheduling(unresponsive_sidecar):
+    result = trigger_agent(
+        "WeatherAgent", input={}, app_id="weather-agent", timeout_in_seconds=1
+    )
 
-    with (
-        patch("dapr.ext.workflow.WorkflowRuntime", return_value=mock_wfr),
-        patch("dapr.ext.workflow.DaprWorkflowClient", return_value=mock_client),
-    ):
-        result = trigger_agent("WeatherAgent", input={}, app_id="weather-agent")
+    assert result is None
+
+
+def test_trigger_agent_returns_none_if_sidecar_cancels_at_the_deadline(
+    workflow_client, monkeypatch
+):
+    clock = SimpleNamespace(monotonic=iter([100.0, 160.0]).__next__)
+    monkeypatch.setattr(core, "time", clock)
+    workflow_client.schedule_new_workflow.side_effect = _SchedulingError(
+        grpc.StatusCode.CANCELLED
+    )
+
+    result = trigger_agent(
+        "WeatherAgent", input={}, app_id="weather-agent", timeout_in_seconds=60
+    )
+
+    assert result is None
+
+
+def test_trigger_agent_waits_only_for_time_left_after_scheduling(
+    workflow_client, monkeypatch
+):
+    clock = SimpleNamespace(monotonic=iter([100.0, 104.0]).__next__)
+    monkeypatch.setattr(core, "time", clock)
+
+    trigger_agent(
+        "WeatherAgent", input={}, app_id="weather-agent", timeout_in_seconds=60
+    )
+
+    waited = workflow_client.wait_for_workflow_completion.call_args.kwargs
+    assert waited["timeout_in_seconds"] == 56
+
+
+def test_trigger_agent_without_timeout_waits_forever(workflow_client):
+    trigger_agent(
+        "WeatherAgent", input={}, app_id="weather-agent", timeout_in_seconds=0
+    )
+
+    waited = workflow_client.wait_for_workflow_completion.call_args.kwargs
+    assert waited["timeout_in_seconds"] == 0
+
+
+@pytest.mark.parametrize(
+    ("status", "timeout_in_seconds"),
+    [
+        pytest.param(grpc.StatusCode.FAILED_PRECONDITION, 60, id="app-not-running"),
+        pytest.param(grpc.StatusCode.DEADLINE_EXCEEDED, 0, id="not-our-timeout"),
+        pytest.param(grpc.StatusCode.CANCELLED, 60, id="cancelled-early"),
+    ],
+)
+def test_trigger_agent_raises_scheduling_errors(
+    workflow_client, status, timeout_in_seconds
+):
+    workflow_client.schedule_new_workflow.side_effect = _SchedulingError(status)
+
+    with pytest.raises(_SchedulingError):
+        trigger_agent(
+            "WeatherAgent",
+            input={},
+            app_id="weather-agent",
+            timeout_in_seconds=timeout_in_seconds,
+        )
+
+
+def test_trigger_agent_returns_serialized_output(workflow_client):
+    result = trigger_agent("WeatherAgent", input={}, app_id="weather-agent")
 
     assert result == '{"answer": "Sunny"}'
 
@@ -286,41 +350,39 @@ def test_trigger_agent_raises_without_app_id_and_no_registry():
         trigger_agent("WeatherAgent", input={})
 
 
-def test_trigger_agent_looks_up_app_id_from_registry():
-    mock_wfr, mock_client, _ = _make_wf_mocks()
+def test_trigger_agent_looks_up_app_id_and_framework_from_registry(workflow_client):
     registry = MagicMock()
     registry.get_agents_metadata.return_value = {
-        "WeatherAgent": {"agent": {"appid": "weather-agent", "framework": None}}
+        "WeatherAgent": {"agent": {"appid": "weather-agent", "framework": "openai"}}
     }
 
-    with (
-        patch("dapr.ext.workflow.WorkflowRuntime", return_value=mock_wfr),
-        patch("dapr.ext.workflow.DaprWorkflowClient", return_value=mock_client),
-    ):
-        trigger_agent("WeatherAgent", input={}, registry=registry)
+    trigger_agent("WeatherAgent", input={}, registry=registry)
 
-    mock_client.schedule_new_workflow.assert_called_once()
+    scheduled = workflow_client.schedule_new_workflow.call_args.kwargs
+    assert scheduled["workflow"] == "dapr.openai.WeatherAgent.workflow"
+    assert scheduled["app_id"] == "weather-agent"
 
 
-def test_trigger_agent_wrapper_workflow_name():
-    """Trigger wrapper follows dapr.agents.<name>.trigger convention."""
-    mock_wfr, mock_client, _ = _make_wf_mocks()
-    registered_fn = None
+def test_trigger_agent_rejects_runtime_without_cross_app_scheduling(
+    workflow_client, set_runtime_version
+):
+    set_runtime_version("1.18.3")
 
-    def capture_register(fn):
-        nonlocal registered_fn
-        registered_fn = fn
-
-    mock_wfr.register_workflow.side_effect = capture_register
-
-    with (
-        patch("dapr.ext.workflow.WorkflowRuntime", return_value=mock_wfr),
-        patch("dapr.ext.workflow.DaprWorkflowClient", return_value=mock_client),
-    ):
+    with pytest.raises(DaprRuntimeVersionNotSupportedError, match="1.18.3"):
         trigger_agent("WeatherAgent", input={}, app_id="weather-agent")
 
-    assert registered_fn is not None
-    assert registered_fn.__name__ == "dapr.agents.WeatherAgent.trigger"
+    workflow_client.schedule_new_workflow.assert_not_called()
+
+
+@pytest.mark.parametrize("version", ["1.19.0", "1.20.1", "edge"])
+def test_trigger_agent_accepts_runtime_with_cross_app_scheduling(
+    workflow_client, set_runtime_version, version
+):
+    set_runtime_version(version)
+
+    trigger_agent("WeatherAgent", input={}, app_id="weather-agent")
+
+    workflow_client.schedule_new_workflow.assert_called_once()
 
 
 # ---------------------------------------------------------------------------
