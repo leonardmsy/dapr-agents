@@ -84,6 +84,7 @@ class FunctionCall(BaseModel):
         """
         Ensures that the arguments are stored as a JSON string. If a dictionary is provided,
         it converts it to a JSON string. If a string is provided, it validates whether it's a proper JSON string.
+        A blank string becomes "{}", because providers may send one for a call without arguments.
 
         Args:
             v (Union[str, dict]): The JSON string or dictionary of arguments to validate and convert.
@@ -100,6 +101,8 @@ class FunctionCall(BaseModel):
             except TypeError as e:
                 raise ValueError(f"Invalid data type in dictionary: {e}")
         elif isinstance(v, str):
+            if not v.strip():
+                return "{}"
             try:
                 json.loads(v)  # This is to check if it's valid JSON
                 return v

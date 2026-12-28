@@ -29,6 +29,13 @@ def test_function_call_serializes_dict_arguments():
     assert call.arguments_dict == {"city": "Seattle"}
 
 
+@pytest.mark.parametrize("blank", ["", "  \n"])
+def test_function_call_treats_blank_arguments_as_no_arguments(blank):
+    call = FunctionCall(name="get_time", arguments=blank)
+    assert call.arguments == "{}"
+    assert call.arguments_dict == {}
+
+
 def test_function_call_invalid_json_string_raises_validation_error():
     with pytest.raises(ValidationError) as exc_info:
         FunctionCall(name="get_weather", arguments="{not valid json")
