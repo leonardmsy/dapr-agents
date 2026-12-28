@@ -71,8 +71,11 @@ class ApprovalRequiredEvent(BaseModel):
     requested_at: datetime = Field(
         default_factory=utcnow, description="When approval was requested"
     )
-    timeout_seconds: int = Field(
-        description="Seconds before the workflow auto-denies if no human responds"
+    timeout_seconds: Optional[int] = Field(
+        description=(
+            "Seconds before the workflow auto-denies if no human responds. "
+            "None = waits indefinitely."
+        )
     )
     required_approver_scopes: List[str] = Field(
         default_factory=list,

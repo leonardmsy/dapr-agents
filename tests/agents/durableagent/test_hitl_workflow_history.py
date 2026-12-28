@@ -319,6 +319,28 @@ class TestRequestApprovalGenerator:
         actual_td = create_timer_call[0][0]
         assert actual_td == timedelta(seconds=999)
 
+    def test_without_timeout_waits_for_response_and_creates_no_timer(
+        self, agent, mock_ctx
+    ):
+        agent.execution.approval.default_timeout_seconds = None
+        event_task = mock_ctx.wait_for_external_event.return_value
+        event_task.get_result.return_value = {
+            "approval_request_id": "any",
+            "approved": True,
+        }
+        gen = agent._request_approval(
+            mock_ctx, mock_ctx.instance_id, _tool_call(), RequireApproval()
+        )
+
+        next(gen)  # publish_approval_request
+        published = _activity_input(mock_ctx, 0)["event"]
+        assert published["timeout_seconds"] is None
+        assert gen.send(None) is event_task
+        mock_ctx.create_timer.assert_not_called()
+        with pytest.raises(StopIteration) as finished:
+            gen.send(event_task)
+        assert finished.value.value is True
+
     def test_deterministic_request_id(self, agent, mock_ctx):
         """Same instance_id + tool_call_id always produces the same approval_request_id."""
         tc = _tool_call(call_id="call-abc")
