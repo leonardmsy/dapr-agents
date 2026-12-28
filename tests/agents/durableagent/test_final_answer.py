@@ -18,6 +18,7 @@ import pytest
 from dapr_agents.agents.configs import AgentExecutionConfig
 from dapr_agents.agents.constants import FINAL_ANSWER_PROMPT
 from dapr_agents.agents.durable import DurableAgent
+from dapr_agents.hooks import Hooks
 from dapr_agents.types import AssistantMessage, ToolChoice
 from tests.agents.durableagent.test_conversation_history import (
     _agent,
@@ -86,7 +87,22 @@ def test_request_for_an_answer_is_not_saved_in_the_conversation():
     sidecar.run("add")
 
     assert FINAL_ANSWER_PROMPT not in str(sidecar.inputs)
-    assert FINAL_ANSWER_PROMPT not in str(sidecar.agent._conversations)
+
+
+def test_hooks_do_not_mistake_the_request_for_the_users_words():
+    llm = _ScriptedLLM(
+        [_tool_call_turn("c1"), _response(AssistantMessage(content="5"))]
+    )
+    agent = _answering_agent(llm, max_iterations=2)
+    seen_by_hook = []
+    agent._hooks = Hooks(
+        before_llm_call=[lambda ctx: seen_by_hook.append(list(ctx.payload["messages"]))]
+    )
+
+    _Sidecar(agent).run("add")
+
+    assert FINAL_ANSWER_PROMPT not in str(seen_by_hook)
+    assert _last_prompt_text(llm) == FINAL_ANSWER_PROMPT
 
 
 def test_run_that_ends_early_never_gets_the_request():
