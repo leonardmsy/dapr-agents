@@ -29,6 +29,8 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from dapr_agents.prompt.prompty import Prompty
+
 
 def _raw_response(usage: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     """Build the dict shape ``chat_completion_alpha2`` hands to ``translate_response``."""
@@ -266,3 +268,43 @@ def test_generate_returns_usage_in_metadata(client_and_dapr) -> None:
 
     assert resp.metadata["usage"] == usage
     assert isinstance(resp.metadata["usage"]["total_tokens"], int)
+
+
+def _sent_temperature(
+    file_temperature: Optional[float], temperature: Optional[float] = None
+) -> Optional[float]:
+    """Return the temperature that a client built from a Prompty file asks Dapr for."""
+    from dapr_agents.llm.dapr.chat import DaprChatClient
+
+    parameters: Dict[str, Any] = {"max_tokens": 128}
+    if file_temperature is not None:
+        parameters["temperature"] = file_temperature
+    prompty = {
+        "model": {
+            "configuration": {"type": "openai", "name": "gpt-4o"},
+            "parameters": parameters,
+        },
+        "content": "user:\n{{question}}",
+    }
+    dapr_client = MagicMock()
+    dapr_client.chat_completion_alpha2.return_value = _raw_response()
+    with (
+        patch.object(DaprChatClient, "get_client", return_value=dapr_client),
+        patch("dapr_agents.llm.dapr.chat._check_dapr_runtime_support"),
+    ):
+        client = DaprChatClient(
+            component_name="conversation", prompty=Prompty.model_validate(prompty)
+        )
+        client.generate("hi", temperature=temperature)
+    return dapr_client.chat_completion_alpha2.call_args.kwargs["temperature"]
+
+
+class TestPromptyTemperature:
+    def test_temperature_of_the_file_is_sent(self) -> None:
+        assert _sent_temperature(0.2) == 0.2
+
+    def test_argument_wins_over_the_file(self) -> None:
+        assert _sent_temperature(0.2, temperature=0.0) == 0.0
+
+    def test_file_without_temperature_sends_none(self) -> None:
+        assert _sent_temperature(None) is None

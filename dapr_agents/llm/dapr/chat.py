@@ -313,7 +313,8 @@ class DaprChatClient(DaprInferenceClientBase, ChatClientBase):
             response_format: Pydantic model for structured output.
             structured_mode: "json" (default) or "function_call".
             scrubPII:        Obfuscate sensitive output if True.
-            temperature:     Sampling temperature.
+            temperature:     Sampling temperature. Defaults to the one in the
+                             Prompty file, if there is one.
             **kwargs:        Other Dapr API parameters.
 
         Returns:
@@ -350,6 +351,11 @@ class DaprChatClient(DaprInferenceClientBase, ChatClientBase):
         }
         if self.prompty:
             params = {**self.prompty.model.parameters.model_dump(), **params, **kwargs}
+            if temperature is None:
+                # Only a value from the file, not the default of the parameters model
+                temperature = self.prompty.model.parameters.model_dump(
+                    exclude_unset=True
+                ).get("temperature")
         else:
             params.update(kwargs)
 
