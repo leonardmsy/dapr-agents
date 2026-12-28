@@ -16,7 +16,7 @@ from __future__ import annotations
 import inspect
 import logging
 from contextlib import AsyncExitStack
-from typing import TYPE_CHECKING, Callable, Type, Optional, Any, Dict
+from typing import TYPE_CHECKING, Callable, Mapping, Type, Optional, Any, Dict
 from inspect import signature, Parameter
 from pydantic import (
     BaseModel,
@@ -41,6 +41,22 @@ if TYPE_CHECKING:
     from toolbox_core.sync_tool import ToolboxSyncTool
 
 logger = logging.getLogger(__name__)
+
+
+def _needs_null(
+    name: str, parameters: Mapping[str, Parameter], args_model: Type[BaseModel]
+) -> bool:
+    """Whether a function must receive a null argument, because it can't run without it."""
+    parameter = parameters.get(name)
+    if parameter is None:
+        # MCP tools take their arguments through **kwargs, so only the args model
+        # knows which ones are required.
+        field = args_model.model_fields.get(name)
+        takes_any = any(p.kind is Parameter.VAR_KEYWORD for p in parameters.values())
+        is_sent = field is not None and field.is_required() and not field.exclude
+        return takes_any and is_sent
+    is_variadic = parameter.kind in (Parameter.VAR_POSITIONAL, Parameter.VAR_KEYWORD)
+    return parameter.default is Parameter.empty and not is_variadic
 
 
 class AgentTool(BaseModel):
@@ -392,6 +408,11 @@ class AgentTool(BaseModel):
 
                 validated_args = self.args_model(**kwargs)
                 out = validated_args.model_dump(exclude_none=True)
+                for name, value in validated_args:
+                    if value is None and _needs_null(
+                        name, sig.parameters, self.args_model
+                    ):
+                        out[name] = None
 
                 # Always return flat args for executors (unwrap if model was kwargs-wrapped)
                 if (
