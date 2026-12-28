@@ -147,12 +147,11 @@ class DaprHTTPClient(BaseModel):
             logger.error(f"Error validating endpoint: {e}")
             raise e
 
+        # Headers may hold credentials, so only the configured names are logged.
         logger.debug(
-            f"[HTTP] Sending POST request to '{url}' with input '{payload}' and headers '{self.headers}"
+            f"[HTTP] Sending POST request to '{url}' with input '{payload}' and headers {list(self.headers or {})}"
         )
 
-        # The current tool call's headers (see dapr_agents.tool.headers) may
-        # hold credentials, so they are added here, after the log line above.
         headers = merge_headers(self.headers, get_tool_call_headers())
         match verb.upper():
             case "GET":

@@ -183,6 +183,7 @@ class TriggerAction(BaseModel):
     caller_headers: Optional[Dict[str, str]] = Field(
         default=None,
         exclude=True,
+        repr=False,
         description=(
             "HTTP headers from the inbound request that triggered the agent. "
             "Used by lifecycle plugins on BEFORE_AGENT_INVOKE "

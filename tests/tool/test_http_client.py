@@ -13,6 +13,7 @@
 
 """Tests for DaprHTTPClient and related utilities."""
 
+import logging
 import os
 from unittest.mock import Mock, patch
 
@@ -249,6 +250,23 @@ class TestDaprHTTPClient:
             "Authorization": "Bearer configured",
             "X-Run": "configured",
         }
+
+    @patch.dict(os.environ, {"DAPR_AGENTS_OTEL_ENABLED": "false"}, clear=False)
+    def test_request_log_names_the_headers_without_their_values(self, caplog):
+        client = DaprHTTPClient(
+            http_endpoint="https://api.example.com",
+            path="items",
+            headers={"Authorization": "Bearer secret-token"},
+        )
+        response = Mock(ok=True, status_code=200, text="ok")
+        with (
+            patch("dapr_agents.tool.http.client.requests.post", return_value=response),
+            caplog.at_level(logging.DEBUG, logger="dapr_agents"),
+        ):
+            client.do_http_request(payload={}, verb="POST")
+
+        assert "Authorization" in caplog.text
+        assert "secret-token" not in caplog.text
 
 
 if __name__ == "__main__":

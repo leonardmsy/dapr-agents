@@ -503,8 +503,10 @@ class AgentBase:
                                 if raw_runtime_conf.data
                                 else {}
                             )
-                            for key, value in self._runtime_conf.items():
-                                logger.debug(f"Runtime configuration: {key}={value}")
+                            # The values may hold credentials, so log only the keys.
+                            logger.debug(
+                                f"Runtime configuration keys: {list(self._runtime_conf.keys())}"
+                            )
                         except json.JSONDecodeError:
                             logger.warning(
                                 "Failed to decode agent runtime configuration JSON. Using empty configuration."
