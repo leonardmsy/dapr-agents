@@ -11,7 +11,7 @@
 # limitations under the License.
 #
 
-"""An orchestration completes and answers when a model gives no text."""
+"""An orchestration completes when a worker or the summary gives no text."""
 
 import json
 from typing import Any, Dict
