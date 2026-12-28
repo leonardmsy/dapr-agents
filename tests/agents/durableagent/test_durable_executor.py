@@ -920,11 +920,14 @@ class TestExecutorObserverLifecycle:
         assert is_root_agent_invocation() is True
 
     @pytest.mark.parametrize("consumer", ["new", "legacy"])
-    def test_stream_closed_and_observer_finished_when_iteration_fails(self, consumer):
+    @pytest.mark.parametrize("error", [RuntimeError("stream failed"), SystemExit(2)])
+    def test_stream_closed_and_observer_finished_when_iteration_fails(
+        self, consumer, error
+    ):
         from dapr_agents.observability.utils import is_root_agent_invocation
 
         partial = AgentEvent(type="message", content={"content": "partial"})
-        stream = _FailingStream(partial, RuntimeError("stream failed"))
+        stream = _FailingStream(partial, error)
         self._run(consumer, _StreamExecutor(stream=stream), AgentError)
         assert stream.closed is True
         assert is_root_agent_invocation() is True

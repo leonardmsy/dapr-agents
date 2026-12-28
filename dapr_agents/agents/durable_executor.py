@@ -435,7 +435,8 @@ class DurableExecutorMixin:
         except AgentError as exc:
             failure = exc
             raise
-        except Exception as exc:  # noqa: BLE001
+        except (Exception, SystemExit) as exc:  # noqa: BLE001
+            # An escaping SystemExit would stop the worker for every run.
             failure = AgentError(
                 f"AgentExecutor {type(executor).__name__} raised "
                 f"{type(exc).__name__}: {exc}"
@@ -538,7 +539,8 @@ class DurableExecutorMixin:
         except AgentError as exc:
             failure = exc
             raise
-        except Exception as exc:  # noqa: BLE001
+        except (Exception, SystemExit) as exc:  # noqa: BLE001
+            # An escaping SystemExit would stop the worker for every run.
             failure = AgentError(
                 f"AgentExecutor {type(executor).__name__} raised "
                 f"{type(exc).__name__}: {exc}"

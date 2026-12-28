@@ -273,7 +273,7 @@ class ToolGate:
         )
         try:
             outcome = await self._evaluate(context)
-        except Exception as exc:  # noqa: BLE001 - fail closed on hook errors
+        except (Exception, SystemExit) as exc:  # noqa: BLE001 - fail closed on hook errors
             logger.exception("before_tool_call hook failed for %s", name)
             return _deny(f"Tool call blocked: policy hook failed ({exc})")
         if isinstance(outcome, Skip) and self._is_bound(tool_name):

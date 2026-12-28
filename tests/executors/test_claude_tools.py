@@ -269,13 +269,14 @@ class TestToolGate:
         assert _decision(out) == "allow"
         assert out["hookSpecificOutput"]["updatedInput"] == {"to": "b"}
 
-    async def test_failing_hook_fails_closed(self):
+    @pytest.mark.parametrize("error", [ValueError("bad hook"), SystemExit(2)])
+    async def test_failing_hook_fails_closed(self, error):
         def explode(ctx):
-            raise ValueError("bad hook")
+            raise error
 
         out = await self._gate(explode)(_input(f"{PREFIX}pay"), "1", None)
         assert _decision(out) == "deny"
-        assert "bad hook" in out["hookSpecificOutput"]["permissionDecisionReason"]
+        assert f"({error})" in out["hookSpecificOutput"]["permissionDecisionReason"]
 
     async def test_decisions_apply_to_their_exact_call_id_only(self):
         calls = []
