@@ -659,6 +659,7 @@ _WEATHER_TOOL = {
     [
         ("auto", {"type": "auto"}),
         ("any", {"type": "any"}),
+        ("required", {"type": "any"}),
         ("none", {"type": "none"}),
     ],
 )
