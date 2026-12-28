@@ -184,6 +184,8 @@ def trigger_agent(
         DaprRuntimeVersionNotSupportedError: If the sidecar runs Dapr older than 1.19.
         grpc.RpcError: If Dapr can't start the run, for example because the agent's
             app is not running.
+        TimeoutError: If the sidecar doesn't become healthy. This check comes before
+            ``timeout_in_seconds`` starts.
     """
     app_id, framework = _resolve_registry(name, app_id, framework, registry)
 
@@ -255,9 +257,7 @@ def _run_on_app(
                 app_id=app_id,
             )
         except grpc.RpcError as error:
-            if timeout_in_seconds and (
-                error.code() == grpc.StatusCode.DEADLINE_EXCEEDED
-            ):
+            if _is_timeout(error, timeout_in_seconds, started_at):
                 raise TimeoutError("Timed out scheduling the workflow") from error
             raise
         state = client.wait_for_workflow_completion(
@@ -283,6 +283,22 @@ def _completed_output(
             f"Run {instance_id} of {workflow_name} ended as {status.name}: {reason}"
         )
     return state.serialized_output
+
+
+def _is_timeout(
+    error: grpc.RpcError, timeout_in_seconds: int, started_at: float
+) -> bool:
+    """
+    Tell whether a scheduling error means that the caller's time ran out.
+
+    The sidecar can cancel the call just before gRPC reports the deadline, so
+    CANCELLED counts too once the time is spent. The SDK does the same for its waits.
+    """
+    if not timeout_in_seconds:
+        return False
+    if error.code() == grpc.StatusCode.CANCELLED:
+        return time.monotonic() - started_at >= timeout_in_seconds
+    return error.code() == grpc.StatusCode.DEADLINE_EXCEEDED
 
 
 def _open_workflow_client(timeout_in_seconds: int) -> wf.DaprWorkflowClient:

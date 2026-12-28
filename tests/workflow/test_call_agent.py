@@ -283,6 +283,22 @@ def test_trigger_agent_timeout_covers_scheduling(unresponsive_sidecar):
     assert result is None
 
 
+def test_trigger_agent_returns_none_if_sidecar_cancels_at_the_deadline(
+    workflow_client, monkeypatch
+):
+    clock = SimpleNamespace(monotonic=iter([100.0, 160.0]).__next__)
+    monkeypatch.setattr(core, "time", clock)
+    workflow_client.schedule_new_workflow.side_effect = _SchedulingError(
+        grpc.StatusCode.CANCELLED
+    )
+
+    result = trigger_agent(
+        "WeatherAgent", input={}, app_id="weather-agent", timeout_in_seconds=60
+    )
+
+    assert result is None
+
+
 def test_trigger_agent_waits_only_for_time_left_after_scheduling(
     workflow_client, monkeypatch
 ):
@@ -311,6 +327,7 @@ def test_trigger_agent_without_timeout_waits_forever(workflow_client):
     [
         pytest.param(grpc.StatusCode.FAILED_PRECONDITION, 60, id="app-not-running"),
         pytest.param(grpc.StatusCode.DEADLINE_EXCEEDED, 0, id="not-our-timeout"),
+        pytest.param(grpc.StatusCode.CANCELLED, 60, id="cancelled-early"),
     ],
 )
 def test_trigger_agent_raises_scheduling_errors(
