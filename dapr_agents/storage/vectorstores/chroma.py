@@ -131,6 +131,11 @@ class ChromaVectorStore(VectorStoreBase):
             if ids is None:
                 ids = [str(uuid.uuid4()) for _ in documents_list]
 
+            # Chroma rejects empty metadata but accepts None. It also takes a bare dict
+            # for a single document, which is passed on unchanged.
+            if isinstance(metadatas, list):
+                metadatas = [metadata or None for metadata in metadatas]
+
             self.collection.add(
                 documents=documents_list,
                 embeddings=embeddings,

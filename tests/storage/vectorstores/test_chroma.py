@@ -161,3 +161,14 @@ class TestChromaVectorStoreGet:
         assert len(collection.add_calls) == 1
         assert collection.add_calls[0]["documents"] == ["doc-1", "doc-2"]
         assert collection.add_calls[0]["ids"] == ids
+
+    def test_add_sends_empty_metadata_as_none(self):
+        class StubCollection:
+            def add(self, **kwargs):
+                self.added = kwargs
+
+        collection = StubCollection()
+        store = self._make_store(collection)
+        store.add(["with", "without"], metadatas=[{"page": 1}, {}])
+
+        assert collection.added["metadatas"] == [{"page": 1}, None]
