@@ -180,8 +180,9 @@ class Hooks:
         )
 
         def before_tool(ctx: ToolHookContext) -> HookDecision:
-            # gate any mcp delete_ call through human approval
-            if ctx.source == "mcp" and ctx.step_name.startswith("delete_"):
+            # gate mcp delete_ tools through human approval; match anywhere in
+            # the name because MCPClient names its tools "<server>_<tool>"
+            if ctx.source == "mcp" and "delete_" in ctx.step_name:
                 return RequireApproval(
                     timeout_seconds=3600,
                     instructions=f"confirm deletion: {ctx.payload}",

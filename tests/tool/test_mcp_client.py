@@ -42,6 +42,14 @@ def _make_session():
     )
 
 
+async def test_wrapped_tool_is_labelled_as_mcp():
+    tool = await MCPClient().wrap_mcp_tool(
+        "srv", MCPTool(name="delete_repo", inputSchema={"type": "object"})
+    )
+
+    assert tool.source == "mcp"
+
+
 async def test_load_prompts_failure_leaves_accessors_usable():
     """A server without a prompts capability must not poison the prompt accessors.
 
