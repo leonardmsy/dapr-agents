@@ -73,6 +73,30 @@ def test_tool_calls_are_built():
     assert getattr(msg, "function_call", None) is None
 
 
+def test_tool_call_without_arguments_is_kept():
+    response = {
+        "choices": [
+            {
+                "index": 0,
+                "message": {
+                    "content": None,
+                    "tool_calls": [
+                        {
+                            "id": "call_1",
+                            "type": "function",
+                            "function": {"name": "get_time", "arguments": ""},
+                        }
+                    ],
+                },
+            }
+        ]
+    }
+    result = process_dapr_chat_response(response)
+    tool_calls = result.results[0].message.get_tool_calls()
+    assert [call.function.name for call in tool_calls] == ["get_time"]
+    assert tool_calls[0].function.arguments == "{}"
+
+
 def test_malformed_tool_call_entry_is_skipped_not_fatal():
     response = {
         "choices": [
