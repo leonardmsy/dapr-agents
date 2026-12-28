@@ -854,7 +854,7 @@ class _FailingStream:
 
 
 class _StreamExecutor(AgentExecutorBase):
-    def __init__(self, stream: Any = None, error: Optional[Exception] = None):
+    def __init__(self, stream: Any = None, error: Optional[BaseException] = None):
         self._stream = stream
         self._error = error
 
@@ -862,6 +862,23 @@ class _StreamExecutor(AgentExecutorBase):
         if self._error is not None:
             raise self._error
         return self._stream
+
+    async def get_session(self, session_id: str) -> Optional[Dict[str, Any]]:
+        return None
+
+
+class _ChildTaskExecutor(AgentExecutorBase):
+    """Raises from a task of its own, as ``asyncio.gather`` runs coroutines."""
+
+    def __init__(self, error: BaseException) -> None:
+        self._error = error
+
+    async def run(self, prompt, *, session_id=None, context=None):
+        await asyncio.gather(self._fail())
+        yield AgentEvent(type="complete", content={})
+
+    async def _fail(self) -> None:
+        raise self._error
 
     async def get_session(self, session_id: str) -> Optional[Dict[str, Any]]:
         return None
@@ -976,6 +993,33 @@ class TestRunExecutorActivity:
             )
 
         assert result == {"role": "assistant", "content": "done"}
+
+    @pytest.mark.parametrize("payload", [{"stream_context": None}, {}])
+    @pytest.mark.parametrize(
+        "executor, failure",
+        [
+            (_StreamExecutor(error=SystemExit(2)), "SystemExit: 2"),
+            (_ChildTaskExecutor(SystemExit(2)), "SystemExit: 2"),
+            (
+                _ChildTaskExecutor(asyncio.CancelledError("gone")),
+                "CancelledError: gone",
+            ),
+        ],
+        ids=["exit-in-setup", "exit-in-child-task", "cancelled"],
+    )
+    def test_run_executor_keeps_exits_from_the_worker(self, payload, executor, failure):
+        """An escaping SystemExit would stop the worker for every run."""
+        agent = _make_agent(executor)
+        entry = AgentWorkflowEntry(source="test", messages=[], tool_history=[])
+
+        with (
+            patch.object(agent, "save_state"),
+            patch.object(agent._infra, "get_state", side_effect=lambda wid: entry),
+            pytest.raises(AgentError, match=failure),
+        ):
+            agent.run_executor(
+                Mock(), {"task": "hi", "instance_id": "inst-1", **payload}
+            )
 
     def test_run_executor_without_executor_raises(self):
         mock_llm = Mock(spec=OpenAIChatClient)
