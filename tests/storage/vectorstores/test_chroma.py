@@ -17,6 +17,7 @@ import pytest
 # model_post_init, so the class itself (and its pure-Python methods, e.g.
 # get()) can be imported and unit-tested even when chromadb isn't installed.
 from dapr_agents.storage.vectorstores.chroma import ChromaVectorStore
+from dapr_agents.types.document import Document
 
 try:
     import chromadb  # noqa: F401
@@ -162,13 +163,15 @@ class TestChromaVectorStoreGet:
         assert collection.add_calls[0]["documents"] == ["doc-1", "doc-2"]
         assert collection.add_calls[0]["ids"] == ids
 
-    def test_add_sends_empty_metadata_as_none(self):
+    def test_add_documents_sends_missing_metadata_as_none(self):
         class StubCollection:
             def add(self, **kwargs):
                 self.added = kwargs
 
         collection = StubCollection()
         store = self._make_store(collection)
-        store.add(["with", "without"], metadatas=[{"page": 1}, {}])
+        store.add_documents(
+            [Document(text="with", metadata={"page": 1}), Document(text="without")]
+        )
 
         assert collection.added["metadatas"] == [{"page": 1}, None]
