@@ -11,10 +11,32 @@
 # limitations under the License.
 #
 
-from typing import List, Union, Optional, Dict, Any, Literal, IO, Tuple, cast
-from pydantic import BaseModel, Field, model_validator, field_validator, ConfigDict
+from typing import (
+    Annotated,
+    List,
+    Union,
+    Optional,
+    Dict,
+    Any,
+    Literal,
+    IO,
+    Tuple,
+    cast,
+)
+from pydantic import (
+    BaseModel,
+    Field,
+    StringConstraints,
+    model_validator,
+    field_validator,
+    ConfigDict,
+)
 from pathlib import Path
 from io import BytesIO, BufferedReader
+
+# A key or token read from a file or a secret often ends in a newline, which is not legal
+# in the HTTP header that carries it.
+Credential = Annotated[str, StringConstraints(strip_whitespace=True)]
 
 
 class ElevenLabsClientConfig(BaseModel):
@@ -24,7 +46,7 @@ class ElevenLabsClientConfig(BaseModel):
             description="Base URL for the ElevenLabs API. Defaults to the production environment.",
         )
     )
-    api_key: Optional[str] = Field(
+    api_key: Optional[Credential] = Field(
         None, description="API key to authenticate with the ElevenLabs API."
     )
 
@@ -33,7 +55,7 @@ class NVIDIAClientConfig(BaseModel):
     base_url: Optional[str] = Field(
         "https://integrate.api.nvidia.com/v1", description="Base URL for the NVIDIA API"
     )
-    api_key: Optional[str] = Field(
+    api_key: Optional[Credential] = Field(
         None, description="API key to authenticate the NVIDIA API"
     )
 
@@ -43,7 +65,7 @@ class IFlytekClientConfig(BaseModel):
         "https://spark-api-open.xf-yun.com/v1",
         description="Base URL for the iFlytek Spark OpenAI-compatible API",
     )
-    api_key: Optional[str] = Field(
+    api_key: Optional[Credential] = Field(
         None, description="API key to authenticate the iFlytek Spark API"
     )
 
@@ -53,7 +75,7 @@ class AtlasCloudClientConfig(BaseModel):
         "https://api.atlascloud.ai/v1",
         description="Base URL for the Atlas Cloud OpenAI-compatible API",
     )
-    api_key: Optional[str] = Field(
+    api_key: Optional[Credential] = Field(
         None, description="API key to authenticate the Atlas Cloud API"
     )
 
@@ -63,20 +85,20 @@ class AtlaraClientConfig(BaseModel):
         "https://api.atlara.ai/v1",
         description="Base URL for the Atlara OpenAI-compatible API",
     )
-    api_key: Optional[str] = Field(
+    api_key: Optional[Credential] = Field(
         None, description="API key to authenticate the Atlara API"
     )
 
 
 class MistralClientConfig(BaseModel):
     endpoint: Optional[str] = Field(None, description="Base URL for the Mistral API")
-    api_key: Optional[str] = Field(
+    api_key: Optional[Credential] = Field(
         None, description="API key to authenticate the Mistral API"
     )
 
 
 class LiteLLMClientConfig(BaseModel):
-    api_key: Optional[str] = Field(
+    api_key: Optional[Credential] = Field(
         None, description="API key for LiteLLM proxy or the underlying provider."
     )
     api_base: Optional[str] = Field(
@@ -88,7 +110,7 @@ class AnthropicClientConfig(BaseModel):
     base_url: Optional[str] = Field(
         None, description="Base URL override for the Anthropic API."
     )
-    api_key: Optional[str] = Field(
+    api_key: Optional[Credential] = Field(
         None, description="API key to authenticate the Anthropic API."
     )
 
@@ -176,11 +198,11 @@ class HFInferenceClientConfig(BaseModel):
         "auto",
         description="Inference provider to use. Defaults to automatic selection based on available providers. Ignored if a custom endpoint URL is provided.",
     )
-    token: Optional[Union[str, bool]] = Field(
+    token: Optional[Union[Credential, bool]] = Field(
         None,
         description="Hugging Face access token for authentication. If None, uses the locally saved token. Set to False to skip sending a token. Mutually exclusive with api_key.",
     )
-    api_key: Optional[Union[str, bool]] = Field(
+    api_key: Optional[Union[Credential, bool]] = Field(
         None, description="Alias for token. Use only one of token or api_key."
     )
     base_url: Optional[str] = Field(
@@ -210,7 +232,7 @@ class HFInferenceClientConfig(BaseModel):
 
 class OpenAIClientConfig(BaseModel):
     base_url: Optional[str] = Field(None, description="Base URL for the OpenAI API")
-    api_key: Optional[str] = Field(
+    api_key: Optional[Credential] = Field(
         None, description="API key to authenticate the OpenAI API"
     )
     organization: Optional[str] = Field(
@@ -220,10 +242,10 @@ class OpenAIClientConfig(BaseModel):
 
 
 class AzureOpenAIClientConfig(BaseModel):
-    api_key: Optional[str] = Field(
+    api_key: Optional[Credential] = Field(
         None, description="API key to authenticate the Azure OpenAI API"
     )
-    azure_ad_token: Optional[str] = Field(
+    azure_ad_token: Optional[Credential] = Field(
         None, description="Azure Active Directory token for authentication"
     )
     organization: Optional[str] = Field(

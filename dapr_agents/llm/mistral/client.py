@@ -13,6 +13,7 @@
 
 
 import logging
+import os
 from typing import Any, Optional
 
 from mistralai.client import Mistral
@@ -33,12 +34,15 @@ class MistralClientBase(LLMClientBase):
         self.refresh_client()
 
     def get_config(self) -> MistralClientConfig:
-        return MistralClientConfig(api_key=self.api_key, endpoint=self.endpoint)
+        return MistralClientConfig(
+            api_key=self.api_key or os.environ.get("MISTRAL_API_KEY"),
+            endpoint=self.endpoint,
+        )
 
     def get_client(self) -> Mistral:
         kwargs = {}
-        if self.api_key:
-            kwargs["api_key"] = self.api_key
+        if self.config.api_key:
+            kwargs["api_key"] = self.config.api_key
         if self.endpoint:
             kwargs["server_url"] = self.endpoint
 
