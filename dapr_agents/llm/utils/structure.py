@@ -519,11 +519,11 @@ class StructureHandler:
 
         - Expands all local $refs by resolving them from the $defs section.
         - Ensures "additionalProperties": false for object schemas.
-        - Removes default values and replaces optional fields with `anyOf: [{"type": T}, {"type": "null"}]`.
-        - Converts optional arrays to `anyOf: [{"type": "array", "items": T}, {"type": "null"}]`.
-        - Ensures all `array` schemas define `items`.
-        - Converts optional integers and floats to `anyOf: [{"type": T}, {"type": "null"}]`.
-        - Prevents the use of `anyOf` at the root level of an array.
+        - Moves default values to the descriptions and lists every property as required. A
+          property accepts null only if its own type does, so the model can't send a null
+          that Pydantic rejects. In a hand-written schema, mark optional properties as
+          nullable yourself.
+        - Ensures all `array` schemas define `items`, and removes `uniqueItems`.
 
         Args:
             schema (Dict[str, Any]): The JSON schema dictionary to process.
@@ -538,56 +538,21 @@ class StructureHandler:
         if schema.get("type") == "object":
             schema.setdefault("additionalProperties", False)
 
-            required_fields = set(schema.get("required", []))
-
             for key, value in schema.get("properties", {}).items():
-                schema["properties"][key] = StructureHandler.enforce_strict_json_schema(
-                    value
+                schema["properties"][key] = (
+                    StructureHandler._move_default_to_description(
+                        StructureHandler.enforce_strict_json_schema(value)
+                    )
                 )
 
-                # Remove default values (not allowed by OpenAI)
-                schema["properties"][key].pop("default", None)
-
-                # Convert optional fields (string, number, integer) to `anyOf`
-                if key not in required_fields:
-                    field_type = schema["properties"][key].get("type")
-
-                    if field_type and not isinstance(
-                        field_type, list
-                    ):  # Ensure it's not already `anyOf`
-                        if field_type in ["string", "integer", "number"]:
-                            schema["properties"][key]["anyOf"] = [
-                                {"type": field_type},
-                                {"type": "null"},
-                            ]
-                            schema["properties"][key].pop(
-                                "type", None
-                            )  # Remove direct "type" field
-
-                    # Ensure field is included in "required" (even if it allows null)
-                    required_fields.add(key)
-
-                # Handle optional arrays inside object properties
-                if schema["properties"][key].get("anyOf") and isinstance(
-                    schema["properties"][key]["anyOf"], list
-                ):
-                    for subschema in schema["properties"][key]["anyOf"]:
-                        if subschema.get("type") == "array":
-                            schema["properties"][key] = {
-                                "anyOf": [
-                                    {
-                                        "type": "array",
-                                        "items": subschema.get("items", {}),
-                                    },
-                                    {"type": "null"},
-                                ]
-                            }
-
-            # Ensure all required fields are explicitly listed
-            schema["required"] = list(required_fields)
+            # Strict mode requires every property to be listed as required
+            schema["required"] = list(schema.get("properties", {}))
 
         # Process arrays and enforce strictness
         if schema.get("type") == "array":
+            # Not allowed by OpenAI. Pydantic removes duplicates when it builds the set
+            schema.pop("uniqueItems", None)
+
             # Ensure `items` is always present in arrays
             if "items" not in schema:
                 raise ValueError(f"Array schema missing 'items': {schema}")
@@ -595,20 +560,6 @@ class StructureHandler:
             schema["items"] = StructureHandler.enforce_strict_json_schema(
                 schema["items"]
             )
-
-            # Convert optional arrays from `anyOf` to `anyOf: [{"type": "array", "items": T}, {"type": "null"}]`
-            if "anyOf" in schema and isinstance(schema["anyOf"], list):
-                if any(
-                    subschema.get("type") == "array" for subschema in schema["anyOf"]
-                ):
-                    schema["anyOf"] = [
-                        {"type": "array", "items": schema["items"]},
-                        {"type": "null"},
-                    ]
-                    schema.pop("type", None)  # Remove direct "type" field
-                    schema.pop(
-                        "minItems", None
-                    )  # Remove `minItems`, not needed with null
 
         # Process $defs and remove after expansion
         if "$defs" in schema:
@@ -626,6 +577,26 @@ class StructureHandler:
                     for subschema in schema[key]
                 ]
 
+        return schema
+
+    @staticmethod
+    def _move_default_to_description(schema: Dict[str, Any]) -> Dict[str, Any]:
+        """
+        Return a copy of a property's schema that states its default as text.
+
+        OpenAI doesn't allow the `default` keyword. Without the text, a model that must
+        give every property invents a value when the input doesn't mention it.
+        The text says "if you cannot tell", not "if the input does not say", so that the
+        model still judges fields such as a confidence.
+        Pydantic doesn't export a `default_factory`, so those defaults aren't stated.
+        """
+        schema = dict(schema)
+        default = schema.pop("default", None)
+        if default is not None:
+            default_json = json.dumps(default, ensure_ascii=False, default=str)
+            note = f"Use {default_json} if you cannot tell."
+            description = schema.get("description")
+            schema["description"] = f"{description}\n{note}" if description else note
         return schema
 
     @staticmethod

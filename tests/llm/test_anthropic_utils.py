@@ -23,7 +23,7 @@ import json
 from collections.abc import Iterable
 from contextlib import nullcontext
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, List, Union
 
 import pytest
 from anthropic.types import (
@@ -41,7 +41,7 @@ from anthropic.types import (
     Usage,
 )
 from anthropic.types.raw_message_delta_event import Delta, MessageDeltaUsage
-from pydantic import BaseModel
+from pydantic import BaseModel, Field, create_model
 
 from dapr_agents.llm.anthropic.utils import (
     SUPPORTED_IMAGE_MEDIA_TYPES,
@@ -49,6 +49,7 @@ from dapr_agents.llm.anthropic.utils import (
     _snapshot_stream_meta,
     as_assistant_with_tool_use,
     as_tool_result,
+    inject_json_request,
     parse_function_call_response,
     parse_json_response,
     process_anthropic_stream,
@@ -638,3 +639,93 @@ class TestRealSDKModelFixtures:
         assert isinstance(result, CityWeather)
         assert result.city == "Tokyo"
         assert result.temp_c == 22.5
+
+
+def _json_output_properties(model: type[BaseModel]) -> dict[str, Any]:
+    params: dict[str, Any] = {}
+    inject_json_request(params, model)
+    return params["output_config"]["format"]["schema"]["properties"]
+
+
+class TestInjectJsonRequestLimits:
+    """Anthropic answers 400 to numeric limits and to most list limits."""
+
+    @pytest.mark.parametrize(
+        ("limit", "text"),
+        [
+            ({"ge": 1}, "(minimum: 1)"),
+            ({"le": 5}, "(maximum: 5)"),
+            ({"gt": 1}, "(exclusiveMinimum: 1)"),
+            ({"lt": 5}, "(exclusiveMaximum: 5)"),
+            ({"multiple_of": 2}, "(multipleOf: 2)"),
+        ],
+    )
+    def test_numeric_limit_becomes_text(self, limit: dict[str, int], text: str) -> None:
+        model = create_model("Rating", stars=(int, Field(**limit)))
+
+        assert _json_output_properties(model)["stars"] == {
+            "type": "integer",
+            "title": "Stars",
+            "description": text,
+        }
+
+    @pytest.mark.parametrize(
+        ("limit", "text"),
+        [
+            ({"ge": 1}, "(ge: 1)"),
+            ({"le": 5}, "(le: 5)"),
+            ({"gt": 1}, "(gt: 1)"),
+            ({"lt": 5}, "(lt: 5)"),
+            ({"multiple_of": 2}, "(multiple_of: 2)"),
+        ],
+    )
+    def test_limit_on_a_union_becomes_text(
+        self, limit: dict[str, int], text: str
+    ) -> None:
+        model = create_model("Rating", stars=(Union[int, float], Field(**limit)))
+
+        assert _json_output_properties(model)["stars"] == {
+            "anyOf": [{"type": "integer"}, {"type": "number"}],
+            "title": "Stars",
+            "description": text,
+        }
+
+    def test_list_limits_become_text(self) -> None:
+        class Article(BaseModel):
+            tags: List[str] = Field(min_length=2, max_length=3)
+
+        assert _json_output_properties(Article)["tags"] == {
+            "type": "array",
+            "items": {"type": "string"},
+            "title": "Tags",
+            "description": "(maxItems: 3, minItems: 2)",
+        }
+
+    def test_limit_inside_a_list_item_becomes_text(self) -> None:
+        class Rating(BaseModel):
+            stars: int = Field(le=5)
+
+        class Review(BaseModel):
+            ratings: List[Rating]
+
+        rating = _json_output_properties(Review)["ratings"]["items"]
+        assert rating["properties"]["stars"]["description"] == "(maximum: 5)"
+
+    def test_supported_min_items_is_kept(self) -> None:
+        class Article(BaseModel):
+            tags: List[str] = Field(min_length=1)
+
+        assert _json_output_properties(Article)["tags"]["minItems"] == 1
+
+    def test_existing_description_is_kept(self) -> None:
+        class Rating(BaseModel):
+            stars: int = Field(description="Star rating", le=5)
+
+        stars = _json_output_properties(Rating)["stars"]
+        assert stars["description"] == "Star rating (maximum: 5)"
+
+    def test_field_named_like_a_limit_is_kept(self) -> None:
+        class Range(BaseModel):
+            maximum: int
+
+        assert "maximum" in _json_output_properties(Range)
