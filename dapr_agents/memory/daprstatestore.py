@@ -62,6 +62,11 @@ class ConversationDaprStateMemory(MemoryBase):
         )
         super().model_post_init(__context)
 
+    def use_client_factory(self, client_factory: DaprClientFactory) -> None:
+        """Use ``client_factory`` for every Dapr client created from now on."""
+        self.client_factory = client_factory
+        self.dapr_store.client_factory = client_factory
+
     def _get_message_key(self, workflow_instance_id: str, message_id: str) -> str:
         """Composite key for a message: agent_name:_memory_{workflow_instance_id}:{message_id}."""
         return f"{self._memory_key(workflow_instance_id)}:{message_id}"

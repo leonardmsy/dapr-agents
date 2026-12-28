@@ -107,6 +107,7 @@ The example includes other necessary Dapr components in the `components` directo
 - `statestore.yaml`: Agent state configuration
 - `pubsub.yaml`: Pub/Sub message bus configuration
 - `workflowstate.yaml`: Workflow state configuration
+- `conversationmemory.yaml`: Conversation memory configuration
 
 Make sure Dapr is initialized on your system:
 

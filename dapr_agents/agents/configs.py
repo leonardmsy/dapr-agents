@@ -51,7 +51,7 @@ from dapr_agents.agents.schemas import (
     AgentWorkflowMessage,
 )
 
-from dapr_agents.memory import ConversationListMemory, MemoryBase
+from dapr_agents.memory import MemoryBase
 from dapr_agents.storage.daprstores.stateservice import StateStoreService
 
 _JINJA_PLACEHOLDER_PATTERN = re.compile(r"(?<!\{)\{\s*(\w+)\s*\}(?!\})")
@@ -461,7 +461,11 @@ class AgentMemoryConfig:
     """Configuration wrapper for agent memory selection.
 
     Attributes:
-        store: Conversation memory backend.
+        store: Conversation memory backend. The agent always uses the store given
+            here and sets its ``agent_name``, if it has one, so give each agent
+            its own instance. When None, the agent uses the ``agent-memory``
+            component if the sidecar has one, else its own state store, else an
+            in-memory list.
         summarize_on_completion: When True (the default), every agent run ends
             with a ``summarize`` activity: one extra LLM call that sends the
             whole conversation plus the tool history and appends the resulting
@@ -469,7 +473,7 @@ class AgentMemoryConfig:
             memory configured, e.g. when nothing reads the summary back.
     """
 
-    store: MemoryBase = field(default_factory=ConversationListMemory)
+    store: Optional[MemoryBase] = None
     summarize_on_completion: bool = True
 
 

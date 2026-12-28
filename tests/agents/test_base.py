@@ -14,14 +14,19 @@
 import logging
 
 import pytest
-from unittest.mock import Mock, patch
+from unittest.mock import MagicMock, Mock, patch
 
 from dapr_agents.agents.base import AgentBase
 from dapr_agents.agents.constants import AGENT_DEFAULT_MAX_ITERATIONS
-from dapr_agents.agents.configs import AgentExecutionConfig, AgentMemoryConfig
-from dapr_agents.memory import ConversationListMemory
+from dapr_agents.agents.configs import (
+    AgentExecutionConfig,
+    AgentMemoryConfig,
+    AgentStateConfig,
+)
+from dapr_agents.memory import ConversationDaprStateMemory, ConversationListMemory
 from dapr_agents.llm import OpenAIChatClient
 from dapr_agents.prompt import ChatPromptTemplate
+from dapr_agents.storage.daprstores.stateservice import StateStoreService
 from dapr_agents.tool.base import AgentTool
 from dapr_agents.types import MessageContent, MessagePlaceHolder
 from .mocks.llm_client import MockLLMClient
@@ -568,3 +573,161 @@ class TestAgentBaseClass:
 
         assert result == {"content": "the conversation was about X"}
         basic_agent.memory.add_message.assert_called_once()
+
+
+class TestAgentMemoryStoreSelection:
+    """Which conversation memory an agent uses for a given configuration."""
+
+    @pytest.fixture
+    def build_agent(self):
+        """Return a builder for agents that differ only in the given settings."""
+
+        def _build(**settings):
+            return ConcreteAgentBase(name="TestAgent", llm=MockLLMClient(), **settings)
+
+        return _build
+
+    @pytest.fixture
+    def state(self):
+        """State config whose store name differs from every memory store name."""
+        return AgentStateConfig(store=StateStoreService(store_name="workflow-state"))
+
+    @pytest.fixture(
+        params=[lambda: None, AgentMemoryConfig],
+        ids=["no config", "config without store"],
+    )
+    def storeless_memory(self, request):
+        """Memory setting that leaves the choice of store to the agent."""
+        return request.param()
+
+    @pytest.fixture(autouse=True)
+    def sidecar_components(self):
+        """Components the sidecar reports; empty unless a test adds one."""
+        components = []
+        client = MagicMock()
+        client.__enter__.return_value.get_metadata.return_value = Mock(
+            application_id="test-app",
+            extended_metadata={},
+            registered_components=components,
+            mcp_servers=[],
+        )
+        with patch("dapr_agents.agents.base.DaprClient", return_value=client):
+            yield components
+
+    @pytest.fixture
+    def agent_memory_component(self, sidecar_components):
+        """Give the sidecar a state store component named agent-memory."""
+        component = Mock(type="state.redis")
+        component.name = "agent-memory"
+        sidecar_components.append(component)
+
+    @pytest.mark.parametrize(
+        "store",
+        [
+            ConversationDaprStateMemory(store_name="chat-memory"),
+            ConversationListMemory(),
+        ],
+        ids=["dapr", "in-memory"],
+    )
+    def test_explicit_store_wins_over_state_store(self, build_agent, state, store):
+        agent = build_agent(memory=AgentMemoryConfig(store=store), state=state)
+
+        assert agent.memory is store
+
+    def test_explicit_store_wins_over_discovered_component(
+        self, build_agent, agent_memory_component
+    ):
+        store = ConversationListMemory()
+
+        agent = build_agent(memory=AgentMemoryConfig(store=store))
+
+        assert agent.memory is store
+
+    def test_explicit_store_is_used_even_when_falsy(self, build_agent, state):
+        class SizedMemory(ConversationListMemory):
+            def __len__(self):
+                return len(self.messages)
+
+        store = SizedMemory()
+        agent = build_agent(memory=AgentMemoryConfig(store=store), state=state)
+
+        with patch.object(SizedMemory, "reset_memory") as reset:
+            agent.reset_memory()
+
+        reset.assert_called_once()
+
+    def test_explicit_dapr_store_keys_messages_by_agent_name(self, build_agent):
+        store = ConversationDaprStateMemory(store_name="chat-memory")
+
+        build_agent(memory=AgentMemoryConfig(store=store))
+
+        assert store.agent_name == "TestAgent"
+
+    def test_state_store_holds_memory_when_no_store_is_given(
+        self, build_agent, state, storeless_memory
+    ):
+        agent = build_agent(memory=storeless_memory, state=state)
+
+        assert isinstance(agent.memory, ConversationDaprStateMemory)
+        assert agent.memory.store_name == "workflow-state"
+
+    def test_discovered_component_wins_over_state_store(
+        self, build_agent, state, agent_memory_component, storeless_memory
+    ):
+        agent = build_agent(memory=storeless_memory, state=state)
+
+        assert agent.memory.store_name == "agent-memory"
+
+    def test_memory_is_in_process_without_any_store(self, build_agent):
+        agent = build_agent(memory=AgentMemoryConfig())
+
+        assert isinstance(agent.memory, ConversationListMemory)
+
+    def test_default_store_is_not_written_into_the_callers_config(
+        self, build_agent, state
+    ):
+        memory = AgentMemoryConfig()
+
+        build_agent(memory=memory, state=state)
+
+        assert memory.store is None
+
+    def test_discovered_store_is_not_written_into_the_callers_config(
+        self, build_agent, agent_memory_component
+    ):
+        memory = AgentMemoryConfig()
+
+        build_agent(memory=memory)
+
+        assert memory.store is None
+
+    def test_summarize_setting_survives_component_discovery(
+        self, build_agent, agent_memory_component
+    ):
+        agent = build_agent(memory=AgentMemoryConfig(summarize_on_completion=False))
+
+        assert agent._memory.summarize_on_completion is False
+
+    def test_explicit_dapr_store_uses_the_agents_grpc_limit(self, build_agent):
+        store = ConversationDaprStateMemory(store_name="chat-memory")
+
+        agent = build_agent(
+            memory=AgentMemoryConfig(store=store),
+            execution=AgentExecutionConfig(max_grpc_inbound_message_size_bytes=1024),
+        )
+
+        assert store.client_factory is agent.client_factory
+        assert store.dapr_store.client_factory is agent.client_factory
+
+    def test_explicit_dapr_store_keeps_its_own_client_factory(self, build_agent):
+        own_factory = Mock()
+        store = ConversationDaprStateMemory(
+            store_name="chat-memory", client_factory=own_factory
+        )
+
+        build_agent(
+            memory=AgentMemoryConfig(store=store),
+            execution=AgentExecutionConfig(max_grpc_inbound_message_size_bytes=1024),
+        )
+
+        assert store.dapr_store.client_factory is own_factory
