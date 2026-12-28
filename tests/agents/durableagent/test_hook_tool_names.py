@@ -11,14 +11,14 @@
 # limitations under the License.
 #
 
-"""Tool calls are recorded under the registered tool name.
+"""Tool calls are recorded under the registered tool name, in the declared shape.
 
 Tool lookup ignores case, spaces and underscores, so the model can reach a tool
-under another spelling. A ``before_tool_call`` gate on ``step_name`` must still
-catch that call, in both workflow bodies.
+under another spelling. Running a tool also accepts arguments that are wrapped in
+``kwargs``. A ``before_tool_call`` gate on ``step_name`` or ``payload`` must still
+catch such a call, in both workflow bodies.
 """
 
-import json
 from typing import Any, Dict, List, Optional
 from unittest.mock import MagicMock, Mock, patch
 
@@ -38,9 +38,14 @@ from dapr_agents.hooks import (
 )
 from dapr_agents.llm import OpenAIChatClient
 from dapr_agents.storage.daprstores.stateservice import StateStoreService
+from dapr_agents.tool.workflow.tool_context import WorkflowContextInjectedTool
 from dapr_agents.types import AssistantMessage, LLMChatCandidate, LLMChatResponse
 
 RESPELLED_NAMES = ["DeleteOldData", "deleteOldData", "Delete Old Data"]
+
+SALES = '{"dataset": "sales-2023"}'
+WRAPPED_SALES = '{"kwargs": {"dataset": "sales-2023"}}'
+TWICE_WRAPPED_SALES = '{"kwargs": {"kwargs": {"dataset": "sales-2023"}}}'
 
 both_workflow_bodies = pytest.mark.parametrize(
     "history_path", [True, False], ids=["history", "legacy"]
@@ -53,7 +58,13 @@ def delete_old_data(dataset: str) -> str:
     return f"deleted {dataset}"
 
 
-def _assistant_message(tool_name: str) -> Dict[str, Any]:
+@tool
+def purge(**kwargs: Any) -> str:
+    """Purge what the arguments name."""
+    return f"purged {kwargs}"
+
+
+def _assistant_message(tool_name: str, arguments: str = SALES) -> Dict[str, Any]:
     return {
         "role": "assistant",
         "content": None,
@@ -61,17 +72,14 @@ def _assistant_message(tool_name: str) -> Dict[str, Any]:
             {
                 "id": "call-1",
                 "type": "function",
-                "function": {
-                    "name": tool_name,
-                    "arguments": json.dumps({"dataset": "sales-2023"}),
-                },
+                "function": {"name": tool_name, "arguments": arguments},
             }
         ],
     }
 
 
-def _model_calling(tool_name: str) -> Mock:
-    message = AssistantMessage(**_assistant_message(tool_name))
+def _model_calling(tool_name: str, arguments: str) -> Mock:
+    message = AssistantMessage(**_assistant_message(tool_name, arguments))
     llm = Mock(
         spec=OpenAIChatClient, prompt_template=None, provider="p", api="a", model="m"
     )
@@ -81,16 +89,18 @@ def _model_calling(tool_name: str) -> Mock:
     return llm
 
 
-def _agent(tool_name: str, hooks: Optional[Hooks] = None) -> DurableAgent:
-    """An agent with ``delete_old_data`` whose model calls ``tool_name``."""
+def _agent(
+    tool_name: str, hooks: Optional[Hooks] = None, arguments: str = SALES
+) -> DurableAgent:
+    """An agent with both tools whose model calls ``tool_name``."""
     return DurableAgent(
         name="Gated",
         role="Tester",
         goal="Test",
         instructions=["Be brief"],
-        llm=_model_calling(tool_name),
+        llm=_model_calling(tool_name, arguments),
         state=AgentStateConfig(store=StateStoreService(store_name="s")),
-        tools=[delete_old_data],
+        tools=[delete_old_data, purge],
         hooks=hooks,
     )
 
@@ -196,3 +206,86 @@ def test_reply_recorded_before_the_rename_replays_the_same_decision():
     steps = _run_first_turn(agent, recorded_reply=_assistant_message("DeleteOldData"))
 
     assert "run_tool" in steps
+
+
+def _gate_on_sales(decision: HookDecision) -> Hooks:
+    """Gate one dataset, reading the arguments where the tool's schema puts them."""
+
+    def gate(ctx: ToolHookContext) -> HookDecision:
+        takes_kwargs = ctx.step_name == "purge"
+        arguments = ctx.payload.get("kwargs", {}) if takes_kwargs else ctx.payload
+        return decision if arguments.get("dataset") == "sales-2023" else Proceed()
+
+    return Hooks(before_tool_call=[gate])
+
+
+@both_workflow_bodies
+@pytest.mark.parametrize(
+    "tool_name, arguments",
+    [
+        ("delete_old_data", WRAPPED_SALES),
+        ("delete_old_data", TWICE_WRAPPED_SALES),
+        ("purge", SALES),
+        ("purge", TWICE_WRAPPED_SALES),
+        ("purge", '{"kwargs": {"kwargs": {"dataset": "sales-2023"}, "x": 1}}'),
+    ],
+)
+def test_gate_on_an_argument_catches_every_shape(tool_name, arguments, history_path):
+    agent = _agent(tool_name, _gate_on_sales(Deny()), arguments)
+
+    assert "run_tool" not in _run_first_turn(agent, history_path)
+
+
+def test_approver_sees_the_declared_arguments():
+    gate = _gate_on_sales(RequireApproval(timeout_seconds=5))
+
+    steps = _run_first_turn(_agent("delete_old_data", gate, WRAPPED_SALES))
+
+    event = steps["publish_approval_request"]["event"]
+    assert event["tool_arguments"] == {"dataset": "sales-2023"}
+
+
+@pytest.mark.parametrize(
+    "tool_name, arguments",
+    [
+        ("delete_old_data", '{ "dataset":"sales-2023" }'),
+        ("purge", '{ "kwargs":{"dataset":"sales-2023"} }'),
+        ("delete_old_data", '["sales-2023"]'),
+    ],
+    ids=["flat", "kwargs schema", "not an object"],
+)
+def test_arguments_with_nothing_to_unwrap_are_recorded_as_written(tool_name, arguments):
+    steps = _run_first_turn(_agent(tool_name, arguments=arguments))
+
+    tool_call = steps["run_tool"]["tool_call"]
+    assert tool_call["function"]["arguments"] == arguments
+
+
+def test_workflow_tool_arguments_are_recorded_as_written():
+    helper = WorkflowContextInjectedTool(
+        name="helper", description="Ask a helper.", func=lambda ctx, **kwargs: None
+    )
+    agent = _agent("helper")
+    agent.tool_executor.register_tool(helper)
+    message = _assistant_message("helper", WRAPPED_SALES)
+
+    agent._normalize_tool_calls(message)
+
+    assert message == _assistant_message("helper", WRAPPED_SALES)
+
+
+def test_invalid_json_from_an_after_llm_hook_is_kept():
+    def cut_off(_ctx: Any, _message: Dict[str, Any]) -> Mutate:
+        return Mutate(payload=_assistant_message("delete_old_data", '{"dataset": '))
+
+    steps = _run_first_turn(_agent("delete_old_data", Hooks(after_llm_call=[cut_off])))
+
+    tool_call = steps["run_tool"]["tool_call"]
+    assert tool_call["function"]["arguments"] == '{"dataset": '
+
+
+def test_wrapped_arguments_recorded_before_the_change_replay_the_same_decision():
+    agent = _agent("delete_old_data", _gate_on_sales(Deny()))
+    recorded = _assistant_message("delete_old_data", WRAPPED_SALES)
+
+    assert "run_tool" in _run_first_turn(agent, recorded_reply=recorded)
