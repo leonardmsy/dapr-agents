@@ -760,6 +760,21 @@ class TestObservabilityConfigFromStateStore(ObservabilityConfigTestBase):
         assert resolved_config.tracing_enabled is True
         assert resolved_config.tracing_exporter == AgentTracingExporter.OTLP_GRPC
 
+    def test_runtime_config_values_stay_out_of_the_logs(
+        self, mock_llm, monkeypatch, caplog
+    ):
+        """The runtime config may hold credentials, so only its keys are logged."""
+        runtime_config = {"OTEL_EXPORTER_OTLP_HEADERS": "secret-token"}
+        self._patch_dapr_client(
+            monkeypatch, MockDaprClient(runtime_config=runtime_config)
+        )
+
+        with caplog.at_level(logging.DEBUG, logger="dapr_agents"):
+            DurableAgent(name="TestAgent", llm=mock_llm)
+
+        assert "OTEL_EXPORTER_OTLP_HEADERS" in caplog.text
+        assert "secret-token" not in caplog.text
+
     def test_observability_config_from_statestore_partial_fields(
         self, mock_llm, monkeypatch
     ):

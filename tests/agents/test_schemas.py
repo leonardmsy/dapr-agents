@@ -168,6 +168,11 @@ def test_trigger_action_caller_headers_excluded_from_serialization():
     assert t2.caller_headers is None
 
 
+def test_trigger_action_caller_headers_excluded_from_repr():
+    t = TriggerAction(task="x", caller_headers={"Authorization": "Bearer secret-token"})
+    assert "secret-token" not in repr(t)
+
+
 def test_trigger_action_caller_headers_excluded_even_when_omitted():
     t = TriggerAction(task="x")
     payload = t.model_dump()

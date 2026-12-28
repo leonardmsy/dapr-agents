@@ -147,22 +147,27 @@ class DaprHTTPClient(BaseModel):
             logger.error(f"Error validating endpoint: {e}")
             raise e
 
+        # Headers may hold credentials, so only the configured names are logged.
         logger.debug(
-            f"[HTTP] Sending POST request to '{url}' with input '{payload}' and headers '{self.headers}"
+            f"[HTTP] Sending POST request to '{url}' with input '{payload}' and headers {list(self.headers or {})}"
         )
 
-        # The current tool call's headers (see dapr_agents.tool.headers) may
-        # hold credentials, so they are added here, after the log line above.
         headers = merge_headers(self.headers, get_tool_call_headers())
-        match verb.upper():
-            case "GET":
-                response = requests.get(url=str(url), headers=headers)
-            case "POST":
-                response = requests.post(url=str(url), headers=headers, json=payload)
-            case _:
-                raise ValueError(
-                    f"Value for 'verb' not in expected format ['GET'|'POST']: {verb}"
-                )
+        try:
+            match verb.upper():
+                case "GET":
+                    response = requests.get(url=str(url), headers=headers)
+                case "POST":
+                    response = requests.post(
+                        url=str(url), headers=headers, json=payload
+                    )
+                case _:
+                    raise ValueError(
+                        f"Value for 'verb' not in expected format ['GET'|'POST']: {verb}"
+                    )
+        except requests.exceptions.InvalidHeader:
+            # The original error quotes the header value, which may be a credential.
+            raise ToolError("A request header has an invalid name or value.") from None
 
         logger.debug(
             f"Request returned status code '{response.status_code}' and '{response.text}'"
