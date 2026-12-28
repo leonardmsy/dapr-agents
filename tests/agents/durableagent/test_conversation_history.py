@@ -332,10 +332,22 @@ class TestAgentRun:
 
         assert [m.get("name") for m in prompt] == ["HistoryAgent", None, None, "Writer"]
 
-    def test_messages_from_a_custom_template_that_are_not_dicts_are_kept(self):
-        message = MessageContent(role="assistant", content="a", name="HistoryAgent")
+    def test_own_name_is_left_out_when_a_template_returns_message_objects(self):
+        llm = _ScriptedLLM(
+            [_tool_call_turn("c1"), _response(AssistantMessage(content="5"))]
+        )
+        agent = _agent(llm)
+        agent.prompting_helper.prompt_template = Mock(
+            format_prompt=lambda chat_history: list(chat_history)
+        )
 
-        assert _agent(_ScriptedLLM([]))._without_own_name([message]) == [message]
+        _Sidecar(agent).run("add 2 and 3")
+
+        second_call = llm.mock.generate.call_args_list[1]
+        _task, reply, _tool_result = second_call.kwargs["messages"]
+        assert isinstance(reply, MessageContent)
+        assert reply.role == "assistant"
+        assert "name" not in reply.model_dump()
 
     def test_cold_worker_rebuilds_the_same_prompt_from_history(self):
         llm = _ScriptedLLM(

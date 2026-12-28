@@ -2521,6 +2521,17 @@ hello
             {"role": "assistant", "content": "hello"},
         ]
 
+    def test_text_of_a_string_template_is_sent_as_it_is(self, agent_with_tool):
+        self._stub_call_llm_helpers(agent_with_tool, "Answer briefly.")
+
+        agent_with_tool.call_llm(
+            self._ctx(),
+            payload={"instance_id": "wf-shape-1", "task": None, "source": "direct"},
+        )
+
+        messages = agent_with_tool.llm.generate.call_args.kwargs["messages"]
+        assert messages == "Answer briefly."
+
     def test_response_format_without_prior_tool_calls_omits_tools(
         self, agent_with_tool
     ):

@@ -3694,7 +3694,9 @@ class DurableAgent(DurableExecutorMixin, AgentBase):
             # Models, not dicts: the template keeps a model's ``name`` but
             # rebuilds a dict from its role and content alone.
             chat_history=[
-                MessageContent(**m) for m in self._recent_broadcasts() + chat_history
+                MessageContent(**m)
+                for m in self._recent_broadcasts()
+                + self._without_own_name(chat_history)
             ],
         )
 
@@ -3705,8 +3707,6 @@ class DurableAgent(DurableExecutorMixin, AgentBase):
                     self.text_formatter.print_message(
                         self._label_message_with_source(dict(message), source)
                     )
-
-        messages = self._without_own_name(messages)
 
         # Build generate kwargs. When the caller requested structured output
         # AND the conversation isn't mid-tool-loop (no tool_calls on the last
@@ -4025,7 +4025,8 @@ class DurableAgent(DurableExecutorMixin, AgentBase):
                     self._label_message_with_source(user_copy, source)
                 )
 
-        messages = self._without_own_name(messages)
+        if not isinstance(messages, str):  # a string template renders to text
+            messages = self._without_own_name(messages)
 
         # Build generate kwargs. When the caller requested structured output
         # AND the conversation isn't mid-tool-loop (no tool_calls on the last
