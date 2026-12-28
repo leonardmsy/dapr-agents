@@ -24,7 +24,10 @@ import dapr.ext.workflow as wf
 import grpc
 import pytest
 
-from dapr_agents.types.exceptions import DaprRuntimeVersionNotSupportedError
+from dapr_agents.types.exceptions import (
+    AgentError,
+    DaprRuntimeVersionNotSupportedError,
+)
 from dapr_agents.workflow.utils import core
 from dapr_agents.workflow.utils.core import call_agent, trigger_agent
 from tests.conftest import RealDaprWorkflowClient
@@ -161,7 +164,9 @@ def workflow_client(monkeypatch) -> MagicMock:
     """The client ``trigger_agent`` opens; its workflow completes immediately."""
     client = create_autospec(RealDaprWorkflowClient, instance=True)
     client.wait_for_workflow_completion.return_value = SimpleNamespace(
-        serialized_output='{"answer": "Sunny"}'
+        runtime_status=wf.WorkflowStatus.COMPLETED,
+        serialized_output='{"answer": "Sunny"}',
+        failure_details=None,
     )
     monkeypatch.setattr(wf, "DaprWorkflowClient", lambda **_: client)
     return client
@@ -326,6 +331,35 @@ def test_trigger_agent_returns_serialized_output(workflow_client):
     result = trigger_agent("WeatherAgent", input={}, app_id="weather-agent")
 
     assert result == '{"answer": "Sunny"}'
+
+
+def test_trigger_agent_raises_when_run_fails(workflow_client):
+    workflow_client.wait_for_workflow_completion.return_value = SimpleNamespace(
+        runtime_status=SimpleNamespace(name="FAILED"),
+        serialized_output=None,
+        failure_details=SimpleNamespace(message="model not found"),
+    )
+
+    with pytest.raises(AgentError, match="WeatherAgent.*FAILED: model not found"):
+        trigger_agent("WeatherAgent", input={}, app_id="weather-agent")
+
+
+def test_trigger_agent_raises_when_run_is_terminated(workflow_client):
+    workflow_client.wait_for_workflow_completion.return_value = SimpleNamespace(
+        runtime_status=SimpleNamespace(name="TERMINATED"),
+        serialized_output=None,
+        failure_details=None,
+    )
+
+    with pytest.raises(AgentError, match="TERMINATED: no failure details"):
+        trigger_agent("WeatherAgent", input={}, app_id="weather-agent")
+
+
+def test_trigger_agent_raises_when_run_is_not_found(workflow_client):
+    workflow_client.wait_for_workflow_completion.return_value = None
+
+    with pytest.raises(AgentError, match="WeatherAgent.*not found"):
+        trigger_agent("WeatherAgent", input={}, app_id="weather-agent")
 
 
 def test_trigger_agent_raises_without_app_id_and_no_registry():

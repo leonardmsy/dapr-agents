@@ -172,7 +172,7 @@ Use this when you want to fire-and-wait from a plain Python script. `trigger_age
 uv run dapr run --app-id workflow-trigger --dapr-http-port 3501 -- python 02_durable_agent_trigger.py
 ```
 
-`trigger_agent` schedules the agent’s workflow on the WeatherAgent’s Dapr app (`app_id="weather-agent"`), blocks until it completes, and returns the serialized output — all in one call.
+`trigger_agent` schedules the agent’s workflow on the WeatherAgent’s Dapr app (`app_id="weather-agent"`), blocks until it completes, and returns the serialized output — all in one call. It raises `AgentError` if the run fails and returns `None` on a timeout.
 
 ---
 

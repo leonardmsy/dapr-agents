@@ -25,8 +25,12 @@ import dapr.ext.workflow as wf
 import grpc
 from dapr.clients import DaprClient
 from dapr.ext.workflow import DaprWorkflowContext
+from dapr.ext.workflow.workflow_state import WorkflowState
 from dapr_agents.tool.workflow.agent_tool import agent_workflow_id
-from dapr_agents.types.exceptions import DaprRuntimeVersionNotSupportedError
+from dapr_agents.types.exceptions import (
+    AgentError,
+    DaprRuntimeVersionNotSupportedError,
+)
 
 # Preserve the existing import path for the model helpers in dapr_agents.utils.models.
 from dapr_agents.utils.models import (
@@ -172,9 +176,11 @@ def trigger_agent(
             and framework when they are not supplied explicitly.
 
     Returns:
-        The serialized output from the agent workflow.
+        The serialized output from the agent workflow, or None if it did not finish
+        within the timeout.
 
     Raises:
+        AgentError: If the agent's run failed, was terminated or was not found.
         DaprRuntimeVersionNotSupportedError: If the sidecar runs Dapr older than 1.19.
         grpc.RpcError: If Dapr can't start the run, for example because the agent's
             app is not running.
@@ -260,7 +266,23 @@ def _run_on_app(
             fetch_payloads=True,
             app_id=app_id,
         )
-    return state.serialized_output if state is not None else None
+    return _completed_output(workflow_name, instance_id, state)
+
+
+def _completed_output(
+    workflow_name: str, instance_id: str, state: Optional[WorkflowState]
+) -> Optional[str]:
+    """Return the output of a finished run, or raise AgentError if it did not complete."""
+    if state is None:
+        raise AgentError(f"Run {instance_id} of {workflow_name} was not found.")
+    status = state.runtime_status
+    if status != wf.WorkflowStatus.COMPLETED:
+        details = state.failure_details
+        reason = details.message if details else "no failure details"
+        raise AgentError(
+            f"Run {instance_id} of {workflow_name} ended as {status.name}: {reason}"
+        )
+    return state.serialized_output
 
 
 def _open_workflow_client(timeout_in_seconds: int) -> wf.DaprWorkflowClient:
