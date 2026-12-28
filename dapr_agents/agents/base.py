@@ -1041,12 +1041,15 @@ class AgentBase:
             return
 
         previous_key = self.llm.api_key
+        if new_key == previous_key:
+            return
         self.llm.api_key = new_key
         try:
             # The SDK client copied the old key when it was built.
             self.llm.refresh_client()
         except Exception:
             self.llm.api_key = previous_key
+            self.llm._config = self.llm.get_config()
             raise
 
     def _fire_config_change_callbacks(self, key: str, value: Any) -> None:

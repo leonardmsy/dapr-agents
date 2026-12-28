@@ -102,6 +102,13 @@ class TestApplyConfigUpdate:
             basic_agent._apply_config_update("llm_api_key", "unusable-key")
         assert basic_agent.llm.client is original_client
         assert basic_agent.llm.api_key == "mock-api-key"
+        assert basic_agent.llm.config.api_key == "mock-api-key"
+
+    def test_same_llm_api_key_keeps_current_client(self, basic_agent):
+        """A configuration item can repeat the key when another setting changes."""
+        original_client = basic_agent.llm.client
+        basic_agent._apply_config_update("llm_api_key", "mock-api-key")
+        assert basic_agent.llm.client is original_client
 
     def test_update_api_key_of_llm_without_sdk_client(self, basic_agent):
         """A custom ``ChatClientBase`` may read ``api_key`` on every request."""
