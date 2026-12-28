@@ -284,20 +284,31 @@ class Neo4jGraphStore(GraphStoreBase):
         Reset the Neo4j database by deleting all nodes and relationships.
 
         Raises:
-            ValueError: If there is an issue with the query execution.
+            ValueError: If there is an issue with the query execution, or if
+                some of the nodes could not be deleted.
         """
         from neo4j.exceptions import Neo4jError
 
         try:
             with self.client.driver.session(database=self.client.database) as session:
                 session.run("CALL apoc.schema.assert({}, {})")
-                session.run(
+                deletion = session.run(
                     "CALL apoc.periodic.iterate('MATCH (n) RETURN n', 'DETACH DELETE n', {batchSize:1000, iterateList:true})"
-                )
-                logger.info("Database reset successfully")
+                ).single()
         except Neo4jError as e:
             logger.error("Failed to reset database: %s", str(e))
             raise ValueError(f"Failed to reset database: {str(e)}")
+
+        # APOC returns the errors of its batches instead of raising them.
+        if deletion["failedBatches"]:
+            message = (
+                f"Failed to reset database: {deletion['failedBatches']} of "
+                f"{deletion['batches']} batches of nodes could not be deleted. "
+                f"First error: {next(iter(deletion['errorMessages']), 'unknown')}"
+            )
+            logger.error(message)
+            raise ValueError(message)
+        logger.info("Database reset successfully")
 
     def refresh_schema(self) -> None:
         """
