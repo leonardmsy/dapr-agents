@@ -776,7 +776,8 @@ class AgentBase:
 
         # Build list of ToolMetadata if tools configured
         tools_meta = None
-        if self.tools and len(self.tools) > 0:
+        registered_tools = self.tool_executor.list_tools()
+        if registered_tools:
             tools_meta = [
                 ToolMetadata(
                     name=tool.name,
@@ -787,7 +788,7 @@ class AgentBase:
                         else str(tool.args_schema)
                     ),
                 )
-                for tool in self.tools
+                for tool in registered_tools
             ]
 
         # Create AgentMetadataSchema directly
