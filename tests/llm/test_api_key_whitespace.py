@@ -86,6 +86,14 @@ def test_whitespace_around_an_azure_ad_token_is_ignored(
     assert client.client._azure_ad_token == "test-token"
 
 
+def test_a_blank_azure_key_does_not_hide_the_ad_token(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("AZURE_OPENAI_API_KEY", "\n")
+    client = OpenAIChatClient(azure_ad_token="test-token", **AZURE_OPTIONS)
+    assert client.client._azure_ad_token == "test-token"
+
+
 def test_whitespace_around_a_replaced_key_is_ignored() -> None:
     client = OpenAIChatClient(api_key="old-key")
     client.api_key = "new-key\n"

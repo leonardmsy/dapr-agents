@@ -60,8 +60,10 @@ class AzureOpenAIClient:
             timeout: Request timeout in seconds (default: 1500).
         """
         # Use provided values or fallback to environment variables
-        self.api_key = api_key or os.getenv("AZURE_OPENAI_API_KEY")
-        self.azure_ad_token = azure_ad_token or os.getenv("AZURE_OPENAI_AD_TOKEN")
+        self.api_key = (api_key or os.getenv("AZURE_OPENAI_API_KEY") or "").strip()
+        self.azure_ad_token = (
+            azure_ad_token or os.getenv("AZURE_OPENAI_AD_TOKEN") or ""
+        ).strip()
         self.organization = organization or os.getenv("OPENAI_ORG_ID")
         self.project = project or os.getenv("OPENAI_PROJECT_ID")
         self.api_version = api_version or os.getenv("AZURE_OPENAI_API_VERSION")

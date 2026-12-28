@@ -84,12 +84,10 @@ class OpenAIClientBase(LLMClientBase):
 
         if is_azure:
             return AzureOpenAIClientConfig(
-                api_key=self.api_key or os.environ.get("AZURE_OPENAI_API_KEY"),
+                api_key=self.api_key,
                 organization=self.organization,
                 project=self.project,
-                azure_ad_token=(
-                    self.azure_ad_token or os.environ.get("AZURE_OPENAI_AD_TOKEN")
-                ),
+                azure_ad_token=self.azure_ad_token,
                 azure_endpoint=self.azure_endpoint,
                 azure_deployment=self.azure_deployment,
                 api_version=self.api_version,
