@@ -15,6 +15,7 @@ import logging
 import time
 from typing import Any, Dict, Optional, List
 
+from dapr_agents.llm.utils.tool_calls import reject_invalid_arguments
 from dapr_agents.types.message import (
     AssistantMessage,
     LLMChatCandidate,
@@ -46,6 +47,7 @@ def process_dapr_chat_response(response: Dict[str, Any]) -> LLMChatResponse:
         if msg.get("tool_calls"):
             tool_calls = []
             for tc in msg["tool_calls"]:
+                reject_invalid_arguments(tc, choice.get("finish_reason"))
                 try:
                     tool_calls.append(
                         ToolCall(
