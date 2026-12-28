@@ -175,3 +175,38 @@ class TestValidateResponse:
         text = str(exc_info.value)
         assert "_SingleField" in text
         assert "not parseable as JSON" in text
+
+
+class TestJsonSchemaDescription:
+    """The API defines `description` as a string. OpenRouter ignores a schema with a null."""
+
+    @staticmethod
+    def _json_schema(response_format) -> dict:
+        params = StructureHandler.generate_request(
+            response_format=response_format,
+            llm_provider="openai",
+            structured_mode="json",
+        )
+        return params["response_format"]["json_schema"]
+
+    def test_is_left_out_for_a_model_without_docstring(self):
+        class Poem(BaseModel):
+            title: str
+
+        json_schema = self._json_schema(Poem)
+
+        assert "description" not in json_schema
+        assert json_schema["schema"]["required"] == ["title"]
+
+    def test_is_left_out_for_a_dict_without_description(self):
+        poem = {"type": "object", "properties": {"title": {"type": "string"}}}
+
+        assert "description" not in self._json_schema(poem)
+
+    def test_is_the_docstring_of_the_model(self):
+        class Poem(BaseModel):
+            """A short poem."""
+
+            title: str
+
+        assert self._json_schema(Poem)["description"] == "A short poem."

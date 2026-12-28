@@ -237,9 +237,11 @@ class StructureHandler:
                     f"Generated JSON schema: {response_format_obj.model_dump()}"
                 )
 
-                # Use model_dump() to serialize the response format into a dictionary
+                # The description is a string or absent, never null. OpenRouter ignores
+                # the whole schema when it gets a null.
                 params["response_format"] = response_format_obj.model_dump(
-                    by_alias=True
+                    by_alias=True,
+                    exclude=None if description else {"json_schema": {"description"}},
                 )
 
             except ValidationError as e:
