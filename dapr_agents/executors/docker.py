@@ -11,14 +11,17 @@
 # limitations under the License.
 #
 
-from dapr_agents.types.executor import ExecutionRequest, ExecutionResult
-from typing import List, Any, Optional, Union, Literal, TypedDict
+from dapr_agents.types.executor import CodeSnippet, ExecutionRequest, ExecutionResult
+from typing import List, Any, Iterator, Optional, Union, Literal, TypedDict
 from dapr_agents.executors.base import CodeExecutorBase
+from contextlib import contextmanager
+from pathlib import Path
 from pydantic import Field
 import tempfile
 import logging
 import asyncio
 import shutil
+import uuid
 import ast
 import os
 
@@ -197,24 +200,12 @@ class DockerCodeExecutor(CodeExecutorBase):
                         )
                         await self._install_missing_packages(required_packages)
 
-                script_filename = f"script.{snippet.language}"
-                script_path_host = os.path.join(
-                    self.resolved_host_workspace, script_filename
-                )
-                script_path_container = f"{self.container_workspace}/{script_filename}"
-
-                # Write the script dynamically
-                with open(script_path_host, "w", encoding="utf-8") as script_file:
-                    script_file.write(snippet.code)
-
-                cmd = (
-                    f"timeout {self.execution_timeout} python3 {script_path_container}"
-                    if snippet.language == "python"
-                    else f"timeout {self.execution_timeout} sh {script_path_container}"
-                )
-
-                # Run command dynamically inside the running container
-                exec_result = await asyncio.to_thread(self.container.exec_run, cmd)
+                interpreter = "python3" if snippet.language == "python" else "sh"
+                with self._script_file(snippet) as script_path:
+                    cmd = (
+                        f"timeout {self.execution_timeout} {interpreter} {script_path}"
+                    )
+                    exec_result = await asyncio.to_thread(self.container.exec_run, cmd)
 
                 exit_code = exec_result.exit_code
                 output = exec_result.output
@@ -244,6 +235,32 @@ class DockerCodeExecutor(CodeExecutorBase):
                 logger.info(f"Container {self.container.id} stopped.")
 
         return results
+
+    @contextmanager
+    def _script_file(self, snippet: CodeSnippet) -> Iterator[str]:
+        """
+        Keeps the snippet in a script file in the workspace while the context is open.
+
+        Concurrent calls can share the workspace, even from other executors or
+        processes, so each script gets a unique name.
+
+        Args:
+            snippet (CodeSnippet): The snippet to write.
+
+        Yields:
+            str: The path of the script inside the container.
+        """
+        filename = f"script-{uuid.uuid4().hex}.{snippet.language}"
+        host_path = Path(self.resolved_host_workspace, filename)
+        try:
+            host_path.write_text(snippet.code, encoding="utf-8")
+            yield f"{self.container_workspace}/{filename}"
+        finally:
+            # A leftover script must not cost the caller the result of the run.
+            try:
+                host_path.unlink(missing_ok=True)
+            except OSError as e:
+                logger.warning(f"Failed to remove script {host_path}: {e}")
 
     def _extract_imports(self, code: str) -> List[str]:
         """
