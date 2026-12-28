@@ -2524,7 +2524,9 @@ class DurableAgent(DurableExecutorMixin, AgentBase):
                     },
                     retry_policy=self._retry_policy,
                 )
-            result_content = result.get("content", "")
+            # A worker whose model gave no text replies with null content
+            result = {**result, "content": result.get("content") or ""}
+            result_content = result["content"]
             if result_content.startswith("Error:"):
                 raise AgentError(f"Agent '{next_agent}' failed: {result_content}")
 
@@ -2661,7 +2663,8 @@ class DurableAgent(DurableExecutorMixin, AgentBase):
 
             final_message = {
                 "role": "assistant",
-                "content": summary_response.get("content", "Orchestration completed."),
+                "content": summary_response.get("content")
+                or "Orchestration completed.",
                 "name": self.name,
             }
 
@@ -3065,7 +3068,9 @@ class DurableAgent(DurableExecutorMixin, AgentBase):
                 retry_policy=self._retry_policy,
             )
 
-            result_content = result.get("content", "")
+            # A worker whose model gave no text replies with null content
+            result = {**result, "content": result.get("content") or ""}
+            result_content = result["content"]
             if result_content.startswith("Error:"):
                 raise AgentError(f"Agent '{next_agent}' failed: {result_content}")
 
@@ -3206,7 +3211,8 @@ class DurableAgent(DurableExecutorMixin, AgentBase):
 
             final_message = {
                 "role": "assistant",
-                "content": summary_response.get("content", "Orchestration completed."),
+                "content": summary_response.get("content")
+                or "Orchestration completed.",
                 "name": self.name,
             }
 

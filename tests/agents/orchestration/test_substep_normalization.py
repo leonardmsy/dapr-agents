@@ -105,3 +105,9 @@ class TestFindStepInPlan:
     def test_returns_none_for_missing_step(self, plan):
         result = find_step_in_plan(plan, step=99, substep=None)
         assert result is None
+
+    @pytest.mark.parametrize("step", [{}, {"substeps": None}])
+    def test_returns_none_for_a_substep_of_a_step_without_substeps(self, step):
+        plan = [{"step": 1, "description": "d", "status": "not_started", **step}]
+
+        assert find_step_in_plan(plan, step=1, substep=1.1) is None
