@@ -46,6 +46,7 @@ from dapr_agents.llm.anthropic.client import PROVIDER
 from dapr_agents.llm.utils.structure import StructureHandler
 from dapr_agents.llm.utils.stream import _dump_obj
 from dapr_agents.tool.utils.function_calling import to_claude_function_call_definition
+from dapr_agents.types.agent import ToolChoice
 from dapr_agents.types.message import (
     AssistantMessage,
     FunctionCall,
@@ -289,13 +290,16 @@ def normalize_tool_choice(tool_choice: Any) -> Any:
     object shape Anthropic's Messages API requires.
 
     dapr-agents' agent execution config (and the OpenAI-style providers)
-    represent `tool_choice` as a bare string (`"auto"`, `"any"`, `"none"`),
-    but Anthropic always requires an object: `{"type": "auto"}`,
+    represent `tool_choice` as a bare string (`"auto"`, `"any"`, `"required"`,
+    `"none"`), but Anthropic always requires an object: `{"type": "auto"}`,
     `{"type": "any"}`, `{"type": "none"}`, or `{"type": "tool", "name": ...}`.
+    Anthropic has no `"required"`; its equivalent is `"any"`.
     Dict values (e.g. from structured-output injection or a caller forcing a
     specific tool) are already in Anthropic's shape and are passed through
     unchanged.
     """
+    if tool_choice == ToolChoice.REQUIRED:
+        return {"type": ToolChoice.ANY}
     if isinstance(tool_choice, str):
         return {"type": tool_choice}
     return tool_choice
