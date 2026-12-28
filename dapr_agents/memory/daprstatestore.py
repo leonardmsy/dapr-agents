@@ -16,6 +16,7 @@ import logging
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Union
 
+from dapr.clients.grpc._state import Concurrency
 from pydantic import Field
 
 from dapr_agents.memory import MemoryBase
@@ -24,6 +25,11 @@ from dapr_agents.types import BaseMessage
 from dapr_agents.utils import DaprClientFactory
 
 logger = logging.getLogger(__name__)
+
+# Without an ETag, a first-write save only succeeds when the key does not exist yet,
+# so a writer that loses the race to start a conversation retries instead of
+# overwriting it.
+_SAVE_OPTIONS: Dict[str, Any] = {"concurrency": Concurrency.first_write}
 
 
 class ConversationDaprStateMemory(MemoryBase):
@@ -111,12 +117,13 @@ class ConversationDaprStateMemory(MemoryBase):
                     etag = None
 
                 existing.append(message)
-                # Save with etag - will fail if someone else modified it
+                # Fails if someone else created or modified it since the read
                 self.dapr_store.save_state(
                     key,
                     json.dumps(existing),
                     state_metadata={"contentType": "application/json"},
                     etag=etag,
+                    state_options=_SAVE_OPTIONS,
                 )
 
                 # Success - exit retry loop

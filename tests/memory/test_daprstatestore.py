@@ -17,6 +17,8 @@ import json
 from datetime import datetime, timedelta, timezone
 from unittest.mock import MagicMock
 
+from dapr.clients.grpc._state import Concurrency
+
 from dapr_agents.memory.daprstatestore import ConversationDaprStateMemory
 
 
@@ -27,6 +29,24 @@ def _make_memory() -> ConversationDaprStateMemory:
     store.get_state.return_value = MagicMock(data=None, etag=None)
     memory.dapr_store = store
     return memory
+
+
+def test_first_message_is_kept_when_another_writer_starts_the_conversation(monkeypatch):
+    monkeypatch.setattr("time.sleep", lambda _: None)
+    memory = _make_memory()
+    theirs = json.dumps([{"role": "user", "content": "theirs"}])
+    memory.dapr_store.get_state.side_effect = [
+        MagicMock(data=None, etag=None),
+        MagicMock(data=theirs, etag="1"),
+    ]
+    memory.dapr_store.save_state.side_effect = [RuntimeError("etag mismatch"), None]
+
+    memory.add_message({"role": "user", "content": "ours"}, "wf-1")
+
+    first_save, retry = memory.dapr_store.save_state.call_args_list
+    assert first_save.kwargs["etag"] is None
+    assert first_save.kwargs["state_options"]["concurrency"] == Concurrency.first_write
+    assert [m["content"] for m in json.loads(retry.args[1])] == ["theirs", "ours"]
 
 
 def test_add_message_records_created_at_in_utc(monkeypatch):
