@@ -53,16 +53,34 @@ def graph_store(neo4j_module):
 
 
 class TestReset:
+    @staticmethod
+    def _given_deletion(store, **outcome):
+        """Set what apoc.periodic.iterate returns."""
+        session = store.client.driver.session.return_value.__enter__.return_value
+        session.run.return_value.single.return_value = outcome
+
     def test_resets_only_the_configured_database(self, neo4j_module):
         from dapr_agents.storage.graphstores.neo4j.base import Neo4jGraphStore
 
         store = Neo4jGraphStore(
             uri="bolt://localhost:7687", user="neo4j", password="pw", database="scratch"
         )
+        self._given_deletion(store, failedBatches=0)
 
         store.reset()
 
         store.client.driver.session.assert_called_once_with(database="scratch")
+
+    def test_raises_when_some_nodes_were_not_deleted(self, graph_store):
+        self._given_deletion(
+            graph_store,
+            batches=3,
+            failedBatches=1,
+            errorMessages={"Unable to acquire lock": 1},
+        )
+
+        with pytest.raises(ValueError, match="1 of 3 .*Unable to acquire lock"):
+            graph_store.reset()
 
 
 class TestAddNodesLabelValidation:
