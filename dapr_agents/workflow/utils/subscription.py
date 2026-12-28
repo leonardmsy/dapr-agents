@@ -519,24 +519,20 @@ class _StreamSubscriber:
             logger.exception(f"[wf] {instance_id}: error while waiting for completion")
             return None
 
-    async def _await_and_log(self, instance_id: str) -> None:
-        state = await asyncio.to_thread(self._wait_for_completion, instance_id)
+    def _log_when_complete(self, instance_id: str) -> None:
+        state = self._wait_for_completion(instance_id)
         _log_workflow_outcome(instance_id, state, self.log_outcome)
 
     def _spawn_outcome_logger(self, instance_id: str) -> None:
-        """Fire-and-forget logging of workflow completion"""
-        try:
-            asyncio.get_running_loop()
-            # We have a running loop, create a detached task
-            asyncio.create_task(self._await_and_log(instance_id))
-        except RuntimeError:
-            # No running loop - use a background thread for outcome logging
-            def _log_in_thread() -> None:
-                state = self._wait_for_completion(instance_id)
-                _log_workflow_outcome(instance_id, state, self.log_outcome)
+        """Log the workflow's outcome in the background, without holding the message.
 
-            thread = threading.Thread(target=_log_in_thread, daemon=True)
-            thread.start()
+        The wait lasts as long as the workflow, so it gets its own thread. On the
+        event loop's executor it would block the scheduling of later messages, and
+        a loop that serves one message would wait for it before closing.
+        """
+        threading.Thread(
+            target=self._log_when_complete, args=(instance_id,), daemon=True
+        ).start()
 
     async def _await_sync_result(self, instance_id: str) -> TopicEventResponse:
         state = await asyncio.to_thread(self._wait_for_completion, instance_id)
