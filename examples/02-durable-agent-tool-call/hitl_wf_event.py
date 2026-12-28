@@ -28,7 +28,7 @@ In production the client call would be a separate CLI command or script.
 
 Other patterns:
   - durable_agent_hitl.py  — approval round-trip over HTTP
-  - hitl_pubsub.py         — approval round-trip over Dapr pub/sub
+  - hitl_pubsub.py         — approval request over Dapr pub/sub
 """
 
 import asyncio

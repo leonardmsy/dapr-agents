@@ -16,18 +16,16 @@ Example 2 — HITL via Pub/Sub.
 
 Agent side : when the workflow pauses, it publishes an ApprovalRequiredEvent to
              the Dapr pub/sub topic configured in AgentApprovalConfig.
-Client side: a Dapr subscriber receives that event, inspects it, and publishes
-             an ApprovalResponseEvent back to a response topic. The agent's
-             pub/sub subscriber picks it up and raises the workflow event to resume.
+Client side: a Dapr subscriber receives that event, inspects it, and resumes the
+             workflow with agent.raise_approval_event().
 
-Both agent and client use Dapr pub/sub throughout — no direct HTTP calls or
-workflow client calls on the client side.
+Only the request travels over pub/sub. The agent doesn't subscribe to a response
+topic, so the decision goes straight to the waiting workflow.
 
 Prerequisites
 -------------
-- Dapr sidecar running  (dapr run ...)
-- A Dapr pub/sub component named "pubsub" (e.g. Redis streams)
-- Two topics: "agent-approval-requests" (outbound) and "agent-approval-responses" (inbound)
+- Dapr sidecar running  (dapr run --resources-path ./resources ...)
+- The "messagepubsub" pub/sub component from ./resources
 
 Other patterns:
   - durable_agent_hitl.py  — approval round-trip over HTTP
@@ -35,15 +33,15 @@ Other patterns:
 """
 
 import asyncio
-import json
 import logging
 
 from dapr.aio.clients import DaprClient
+from dapr.common.pubsub.subscription import SubscriptionMessage
 from dotenv import load_dotenv
 
 from dapr_agents import DurableAgent, tool
 from dapr_agents.agents.configs import AgentApprovalConfig, AgentExecutionConfig
-from dapr_agents.agents.schemas import ApprovalRequiredEvent, ApprovalResponseEvent
+from dapr_agents.agents.schemas import ApprovalRequiredEvent
 from dapr_agents.hooks import Hooks, HookContext, HookDecision, RequireApproval, Proceed
 from dapr_agents.workflow.runners import AgentRunner
 from dapr_agents.llm.openai import OpenAIChatClient
@@ -52,9 +50,8 @@ load_dotenv()
 
 logger = logging.getLogger(__name__)
 
-PUBSUB_NAME = "pubsub"
+PUBSUB_NAME = "messagepubsub"
 REQUEST_TOPIC = "agent-approval-requests"
-RESPONSE_TOPIC = "agent-approval-responses"
 APPROVED = True  # set to False to test the denial path
 
 
@@ -75,49 +72,48 @@ def before_tool(ctx: HookContext) -> HookDecision:
 
 async def approval_subscriber(agent: DurableAgent) -> None:
     """
-    Client side: subscribe to REQUEST_TOPIC, read the ApprovalRequiredEvent,
-    and publish an ApprovalResponseEvent back to RESPONSE_TOPIC.
+    Client side: subscribe to REQUEST_TOPIC and answer every approval request.
 
     In a real system this would be a separate service (a Slack bot, a dashboard,
     etc.). Here it runs as a background coroutine in the same process so the
     example is self-contained.
     """
     async with DaprClient() as client:
-        # Dapr Python SDK streaming subscription
-        async with client.subscribe(
-            pubsub_name=PUBSUB_NAME,
-            topic=REQUEST_TOPIC,
-        ) as subscription:
+        subscription = await client.subscribe(
+            pubsub_name=PUBSUB_NAME, topic=REQUEST_TOPIC
+        )
+        try:
             async for message in subscription:
                 try:
-                    event = ApprovalRequiredEvent(**json.loads(message.data()))
-                except Exception:
-                    logger.exception("Failed to parse ApprovalRequiredEvent; skipping.")
-                    await subscription.respond_success(message)
-                    continue
-
-                logger.info(
-                    f"Subscriber received approval request: tool='{event.step_name}' "
-                    f"request_id={event.approval_request_id}"
-                )
-
-                # Publish the human decision back via pub/sub.
-                response = ApprovalResponseEvent(
-                    approval_request_id=event.approval_request_id,
-                    approved=APPROVED,
-                    reason="approved via pub/sub example",
-                )
-                await client.publish_event(
-                    pubsub_name=PUBSUB_NAME,
-                    topic_name=RESPONSE_TOPIC,
-                    data=response.model_dump_json(),
-                    data_content_type="application/json",
-                )
-                logger.info(
-                    f"Subscriber published response: approved={APPROVED} "
-                    f"for request_id={event.approval_request_id}"
-                )
+                    await answer_approval_request(agent, message)
+                except Exception as exc:
+                    # The topic may still hold requests of earlier, finished runs.
+                    logger.warning(f"Skipping message {message.id()}: {exc}")
                 await subscription.respond_success(message)
+        finally:
+            await subscription.close()
+
+
+async def answer_approval_request(
+    agent: DurableAgent, message: SubscriptionMessage
+) -> None:
+    """Read the ApprovalRequiredEvent and send the human decision to its workflow."""
+    event = ApprovalRequiredEvent.model_validate(message.data())
+    logger.info(
+        f"Subscriber received approval request: tool='{event.step_name}' "
+        f"request_id={event.approval_request_id}"
+    )
+    await asyncio.to_thread(
+        agent.raise_approval_event,
+        instance_id=event.instance_id,
+        approval_request_id=event.approval_request_id,
+        approved=APPROVED,
+        reason="decided in the pub/sub example",
+    )
+    logger.info(
+        f"Subscriber sent decision: approved={APPROVED} "
+        f"for request_id={event.approval_request_id}"
+    )
 
 
 async def main():
@@ -152,7 +148,7 @@ async def main():
     print(f"\nWorkflow started: instance_id = {instance_id}")
     print(
         f"Agent will publish approval request to topic '{REQUEST_TOPIC}'.\n"
-        f"Subscriber will respond on topic '{RESPONSE_TOPIC}'.\n"
+        "Subscriber will send the decision to the waiting workflow.\n"
     )
 
     result = await asyncio.to_thread(
