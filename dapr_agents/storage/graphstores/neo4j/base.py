@@ -462,7 +462,7 @@ class Neo4jGraphStore(GraphStoreBase):
 
         try:
             with self.client.driver.session(database=self.database) as session:
-                session.run(query)
+                session.run(query).consume()
                 logger.info(
                     "Vector index `%s` for label `%s` on property `%s` created successfully.",
                     index_name,

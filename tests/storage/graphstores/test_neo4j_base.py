@@ -110,6 +110,12 @@ class TestWriteErrors:
         with pytest.raises(ValueError, match="write rejected"):
             graph_store.add_relationships([rel])
 
+    def test_create_vector_index_raises_when_the_write_fails(
+        self, graph_store, failing_result
+    ):
+        with pytest.raises(ValueError, match="write rejected"):
+            graph_store.create_vector_index("Doc", "embedding", dimensions=3)
+
 
 class TestGeneratedCypher:
     """Neo4j rejects these queries if the syntax is wrong; a fake driver can't."""
