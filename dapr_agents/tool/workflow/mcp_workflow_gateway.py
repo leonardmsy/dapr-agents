@@ -60,6 +60,7 @@ def make_mcp_gateway_via_child_workflow_tool(
         tool: str,
         arguments: Dict[str, Any],
         instance_id: Optional[str] = None,
+        _source_agent: Optional[str] = None,
     ) -> Any:
         """
         Schedule a child workflow on the target app id, passing the MCP tool call as input.
@@ -67,6 +68,9 @@ def make_mcp_gateway_via_child_workflow_tool(
         NOTE: This is intentionally a *sync* function that returns a workflow Task.
         In a Dapr workflow orchestrator, you'd typically do:
             result = yield tool_obj(ctx=ctx, tool="X", arguments={...})
+
+        ``_source_agent`` is accepted because the agent passes it to every tool that
+        runs in the workflow. The gateway has no use for it.
         """
         payload = {"tool": tool, "arguments": arguments}
 
