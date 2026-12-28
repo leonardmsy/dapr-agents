@@ -123,3 +123,7 @@ class WorkflowContextInjectedTool(AgentTool):
         if stream_context is not None:
             validated["_stream_context"] = stream_context
         return validated
+
+    def arguments_as_declared(self, arguments: Dict[str, Any]) -> Dict[str, Any]:
+        """Return ``arguments`` unchanged, because this tool runs with them as written."""
+        return arguments

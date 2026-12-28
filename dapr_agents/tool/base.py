@@ -346,6 +346,27 @@ class AgentTool(BaseModel):
         if self.args_model is None:
             self.args_model = ToolHelper.infer_func_schema(self._run)
 
+    def _takes_only_kwargs(self) -> bool:
+        """Whether the schema asks for a single ``kwargs`` argument."""
+        return list(self.args_schema) == ["kwargs"]
+
+    def arguments_as_declared(self, arguments: Dict[str, Any]) -> Dict[str, Any]:
+        """
+        Wrap or unwrap ``{"kwargs": {...}}`` so that ``arguments`` match the schema.
+
+        A tool also runs with the other shape. Code that inspects a call before
+        it runs needs one shape, or it can overlook an argument.
+        """
+        only_kwargs = self._takes_only_kwargs()
+        # Validation for a **kwargs tool drops whatever stands next to the object.
+        while isinstance(arguments.get("kwargs"), dict) and (
+            only_kwargs or len(arguments) == 1
+        ):
+            arguments = arguments["kwargs"]
+        if only_kwargs and "kwargs" not in arguments:
+            return {"kwargs": arguments}
+        return arguments
+
     def _validate_and_prepare_args(
         self, func: Callable, *args, **kwargs
     ) -> Dict[str, Any]:
@@ -373,10 +394,7 @@ class AgentTool(BaseModel):
                 # 1. If LLM returned wrapped args but model expects flat, unwrap
                 # 2. If model expects wrapped but we have flat, wrap
                 # 3. After validation, always return flat args for executors
-                schema_props = (
-                    self.args_model.model_json_schema().get("properties") or {}
-                )
-                model_expects_kwargs = list(schema_props.keys()) == ["kwargs"]
+                model_expects_kwargs = self._takes_only_kwargs()
 
                 # Unwrap if LLM returned wrapped args but model expects flat
                 if (

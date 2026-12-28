@@ -30,7 +30,8 @@ class HookContext:
     """where this tool came from: 'local', 'mcp', 'openapi', etc."""
 
     payload: Dict[str, Any]
-    """arguments the llm wants to pass to the tool (or llm call params)."""
+    """arguments the llm wants to pass to the tool, in the shape its schema declares
+    (or llm call params). the claude executor passes them as the llm wrote them."""
 
     tool_call_id: str = ""
     """llm-assigned id for this specific call. empty for llm-level hooks."""

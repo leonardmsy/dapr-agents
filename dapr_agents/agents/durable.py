@@ -129,6 +129,7 @@ from dapr_agents.types.streaming import (
     StreamChunkType,
 )
 from dapr_agents.types.tools import ToolExecutionRecord, ToolExecutionStatus
+from dapr_agents.tool.base import AgentTool
 from dapr_agents.tool.headers import with_tool_call_headers
 from dapr_agents.tool.utils.serialization import serialize_tool_result
 from dapr_agents.workflow.decorators import message_router, workflow_entry
@@ -3915,7 +3916,7 @@ class DurableAgent(DurableExecutorMixin, AgentBase):
                     assistant_message = result.payload
                     break
 
-        self._use_registered_tool_names(assistant_message)
+        self._normalize_tool_calls(assistant_message)
         # Sanitize agent name to comply with OpenAI's message name requirements
         assistant_message["name"] = sanitize_openai_tool_name(self.name)
         # Lets the next call check that a cached conversation ends with the
@@ -4218,7 +4219,7 @@ class DurableAgent(DurableExecutorMixin, AgentBase):
                     assistant_message = result.payload
                     break
 
-        self._use_registered_tool_names(assistant_message)
+        self._normalize_tool_calls(assistant_message)
         if assistant_message_id:
             assistant_message["id"] = assistant_message_id
         self._save_assistant_message(
@@ -4231,22 +4232,37 @@ class DurableAgent(DurableExecutorMixin, AgentBase):
         self.save_state(instance_id, entry=entry)
         return assistant_message
 
-    def _use_registered_tool_names(self, assistant_message: Dict[str, Any]) -> None:
+    def _normalize_tool_calls(self, assistant_message: Dict[str, Any]) -> None:
         """
-        Rename each tool call in ``assistant_message`` to its tool's registered name.
+        Give each tool call its tool's registered name and declared argument shape.
 
-        Tool lookup ignores case, spaces and underscores, so the model can reach a
-        tool under another spelling, and a ``before_tool_call`` gate on the
-        registered name would miss it. Renaming before the message is recorded
-        gives hooks, approvals and dispatch one name, and leaves runs that already
-        recorded another spelling to replay unchanged. A name that matches no tool
-        is kept.
+        Tool lookup ignores case, spaces and underscores, and running a tool
+        unwraps ``{"kwargs": {...}}``. A ``before_tool_call`` gate would miss a call
+        that the model wrote in another way. Changing the message before it is
+        recorded gives hooks, approvals and dispatch one form, and leaves runs that
+        already recorded another one to replay unchanged. A call that matches no
+        tool is kept.
         """
         for tool_call in assistant_message.get("tool_calls") or []:
             function = tool_call["function"]
             tool_obj = self.tool_executor.get_tool(function["name"])
             if tool_obj is not None:
                 function["name"] = tool_obj.name
+                function["arguments"] = self._arguments_as_declared(
+                    tool_obj, function.get("arguments", "")
+                )
+
+    @staticmethod
+    def _arguments_as_declared(tool_obj: AgentTool, raw_args: str) -> str:
+        """Return ``raw_args`` in the shape of the tool's schema, or as they are."""
+        try:
+            arguments = json.loads(raw_args) if raw_args else {}
+        except json.JSONDecodeError:
+            return raw_args  # running the tool reports the error
+        if not isinstance(arguments, dict):
+            return raw_args
+        declared = tool_obj.arguments_as_declared(arguments)
+        return raw_args if declared == arguments else json.dumps(declared)
 
     @staticmethod
     def _history_instance_id(ctx: Any, payload: Dict[str, Any]) -> str:
