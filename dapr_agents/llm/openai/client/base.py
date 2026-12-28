@@ -12,6 +12,7 @@
 #
 
 import logging
+import os
 from typing import Any, Dict, Optional, Union
 
 from openai import AzureOpenAI, OpenAI
@@ -83,17 +84,24 @@ class OpenAIClientBase(LLMClientBase):
 
         if is_azure:
             return AzureOpenAIClientConfig(
-                api_key=self.api_key,
+                api_key=self.api_key or os.environ.get("AZURE_OPENAI_API_KEY"),
                 organization=self.organization,
                 project=self.project,
-                azure_ad_token=self.azure_ad_token,
+                azure_ad_token=(
+                    self.azure_ad_token or os.environ.get("AZURE_OPENAI_AD_TOKEN")
+                ),
                 azure_endpoint=self.azure_endpoint,
                 azure_deployment=self.azure_deployment,
                 api_version=self.api_version,
             )
         else:
             return OpenAIClientConfig(
-                api_key=self.api_key,
+                # An explicit empty key must not fall back to the environment
+                api_key=(
+                    self.api_key
+                    if self.api_key is not None
+                    else os.environ.get("OPENAI_API_KEY")
+                ),
                 base_url=self.base_url,
                 organization=self.organization,
                 project=self.project,
