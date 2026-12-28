@@ -88,6 +88,7 @@ async def approval_subscriber(agent: DurableAgent) -> None:
                     await answer_approval_request(agent, message)
                 except Exception as exc:
                     # The topic may still hold requests of earlier, finished runs.
+                    # A real service would retry when only the delivery failed.
                     logger.warning(f"Skipping message {message.id()}: {exc}")
                 await subscription.respond_success(message)
         finally:
