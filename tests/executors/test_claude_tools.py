@@ -105,6 +105,18 @@ class TestToolServer:
         assert out["is_error"] is True
         assert "tool exploded" in out["content"][0]["text"]
 
+    async def test_handler_reports_a_tool_that_exits(self):
+        """An escaping SystemExit would stop the workflow worker for every run."""
+
+        @tool
+        def exiting() -> str:
+            """Exit like a command-line program."""
+            raise SystemExit(2)
+
+        out = await _to_sdk_tool(exiting).handler({})
+        assert out["is_error"] is True
+        assert out["content"][0]["text"] == "SystemExit: 2"
+
     async def test_handler_runs_async_tools(self):
         @tool
         async def echo(text: str) -> str:

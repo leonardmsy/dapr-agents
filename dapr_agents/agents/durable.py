@@ -280,6 +280,17 @@ BUILTIN_TOOL_FACTORIES: Dict[str, Callable[[Any], Any]] = {
     ),
 }
 
+
+def _describe_error(error: BaseException) -> str:
+    """Return the error's message, with its type where that says little by itself.
+
+    ``str(SystemExit(2))`` is just "2".
+    """
+    if isinstance(error, Exception):
+        return str(error)
+    return f"{type(error).__name__}: {error}"
+
+
 _DispatchKind: TypeAlias = Literal["activity", "workflow", "agent_workflow"]
 
 _STREAMING_ALPHA_WARNED = False
@@ -707,7 +718,7 @@ class DurableAgent(DurableExecutorMixin, AgentBase):
 
         final_message: Dict[str, Any] = {}
         turn = 0
-        _workflow_exc: Optional[Exception] = None
+        _workflow_exc: Optional[BaseException] = None
         transcript = Transcript(execution=ctx.current_utc_datetime.isoformat())
         if task:
             transcript.add({"role": "user", "content": task})
@@ -1235,10 +1246,18 @@ class DurableAgent(DurableExecutorMixin, AgentBase):
                         f"Agent {self.name} hit max iterations ({self.execution.max_iterations}) without a final response (instance={ctx.instance_id})",
                     )
 
-        except Exception as exc:  # noqa: BLE001
+        except (GeneratorExit, KeyboardInterrupt):
+            # The runtime discards this run's generator, or the process is interrupted.
+            raise
+        except BaseException as exc:  # noqa: BLE001
+            # Not just Exception: tools that need the workflow context run right here,
+            # where an escaping SystemExit stops the worker for every run.
             logger.exception(f"Agent {self.name} workflow failed: {exc}")
             _workflow_exc = exc
-            final_message = {"role": "assistant", "content": f"Error: {str(exc)}"}
+            final_message = {
+                "role": "assistant",
+                "content": f"Error: {_describe_error(exc)}",
+            }
 
         # Orchestrators broadcast the final message to the team for context sharing.
         # Non-orchestrators with broadcast_topic_name are subscribers only.
@@ -1291,7 +1310,7 @@ class DurableAgent(DurableExecutorMixin, AgentBase):
 
         if _workflow_exc is not None:
             raise AgentError(
-                f"Agent {self.name} workflow failed: {_workflow_exc}"
+                f"Agent {self.name} workflow failed: {_describe_error(_workflow_exc)}"
             ) from _workflow_exc
 
         return final_message
@@ -1356,7 +1375,7 @@ class DurableAgent(DurableExecutorMixin, AgentBase):
 
         final_message: Dict[str, Any] = {}
         turn = 0
-        _workflow_exc: Optional[Exception] = None
+        _workflow_exc: Optional[BaseException] = None
 
         try:
             # Delegate to orchestration workflow if this agent is an orchestrator
@@ -1932,10 +1951,18 @@ class DurableAgent(DurableExecutorMixin, AgentBase):
                         f"Agent {self.name} hit max iterations ({self.execution.max_iterations}) without a final response (instance={ctx.instance_id})",
                     )
 
-        except Exception as exc:  # noqa: BLE001
+        except (GeneratorExit, KeyboardInterrupt):
+            # The runtime discards this run's generator, or the process is interrupted.
+            raise
+        except BaseException as exc:  # noqa: BLE001
+            # Not just Exception: tools that need the workflow context run right here,
+            # where an escaping SystemExit stops the worker for every run.
             logger.exception(f"Agent {self.name} workflow failed: {exc}")
             _workflow_exc = exc
-            final_message = {"role": "assistant", "content": f"Error: {str(exc)}"}
+            final_message = {
+                "role": "assistant",
+                "content": f"Error: {_describe_error(exc)}",
+            }
 
         # Orchestrators broadcast the final message to the team for context sharing.
         # Non-orchestrators with broadcast_topic_name are subscribers only.
@@ -1986,7 +2013,7 @@ class DurableAgent(DurableExecutorMixin, AgentBase):
 
         if _workflow_exc is not None:
             raise AgentError(
-                f"Agent {self.name} workflow failed: {_workflow_exc}"
+                f"Agent {self.name} workflow failed: {_describe_error(_workflow_exc)}"
             ) from _workflow_exc
 
         return final_message
