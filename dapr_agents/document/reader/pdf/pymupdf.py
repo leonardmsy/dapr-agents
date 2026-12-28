@@ -47,7 +47,7 @@ class PyMuPDFReader(ReaderBase):
         total_pages = len(doc)
         documents = []
 
-        for page_num, page in enumerate(doc.pages):
+        for page_num, page in enumerate(doc):
             text = page.get_text()
             metadata = {
                 "file_path": file_path,
