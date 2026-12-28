@@ -44,6 +44,7 @@ from typing import Any, Dict, Iterator, Mapping, Optional, Tuple
 from .constants import (
     AGENT_INVOCATION_KEY,
     AttributeValue,
+    WORKFLOW_RUN_SUPPRESSION_KEY,
     context_api,
     safe_json_dumps,
 )
@@ -375,6 +376,18 @@ def agent_invocation_scope() -> Iterator[None]:
         context_api.detach(token)
 
 
+@contextmanager
+def workflow_run_span_suppressed() -> Iterator[None]:
+    """Keep ``run_workflow`` from emitting a span of its own in this context."""
+    token = context_api.attach(
+        context_api.set_value(WORKFLOW_RUN_SUPPRESSION_KEY, True)
+    )
+    try:
+        yield
+    finally:
+        context_api.detach(token)
+
+
 # ============================================================================
 # Exported Functions
 # ============================================================================
@@ -389,4 +402,5 @@ __all__ = [
     "resolve_provider_name",
     "is_root_agent_invocation",
     "agent_invocation_scope",
+    "workflow_run_span_suppressed",
 ]

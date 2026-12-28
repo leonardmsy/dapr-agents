@@ -34,6 +34,7 @@ from ..constants import (
     WORKFLOW_RUN_SUPPRESSION_KEY,
     context_api,
     safe_json_dumps,
+    trace_api,
 )
 from ..context_propagation import extract_otel_context
 from ..context_storage import store_workflow_context
@@ -42,6 +43,7 @@ from ..utils import (
     agent_invocation_scope,
     bind_arguments,
     is_root_agent_invocation,
+    workflow_run_span_suppressed,
 )
 from openinference.instrumentation import get_attributes_from_context
 
@@ -124,10 +126,11 @@ def _normalize_output(value: Any) -> Any:
 
 class WorkflowRunWrapper:
     """
-    Wraps ``WorkflowRunner.run_workflow`` to emit an AGENT span per scheduled instance.
+    Wraps ``WorkflowRunner.run_workflow`` to emit an AGENT span for detached and direct runs.
 
-    This covers orchestrators (detach=True) as well as durable agents (detach=False),
-    captures payload metadata, and persists the W3C context for downstream activities.
+    Monitored runs already have the ``WorkflowMonitorWrapper`` span, so the instance is
+    recorded on that span instead. Either way, the W3C context is persisted for
+    downstream activities.
     """
 
     def __init__(self, tracer: Any) -> None:
@@ -140,9 +143,12 @@ class WorkflowRunWrapper:
                 return bound(*args, **kwargs)
             if context_api.get_value(WORKFLOW_RUN_SUPPRESSION_KEY):
                 bound = wrapped.__get__(instance, type(instance))
-                return bound(*args, **kwargs)
+                instance_id = bound(*args, **kwargs)
+                # The enclosing monitor span stands in for the suppressed one.
+                self._record_instance(instance_id)
+                return instance_id
 
-        arguments = bind_arguments(wrapped, instance, *args, **kwargs)
+        arguments = bind_arguments(wrapped, *args, **kwargs)
         workflow = arguments.get("workflow")
         workflow_name = self._infer_workflow_name(workflow)
         agent_details = _extract_agent_metadata(workflow)
@@ -167,9 +173,7 @@ class WorkflowRunWrapper:
             bound = wrapped.__get__(instance, type(instance))
             try:
                 instance_id = bound(*args, **kwargs)
-                if instance_id:
-                    span.set_attribute("workflow.instance_id", instance_id)
-                    self._store_context(instance_id)
+                self._record_instance(instance_id)
                 span.set_status(Status(StatusCode.OK))
                 return instance_id
             except Exception as exc:  # noqa: BLE001
@@ -216,6 +220,13 @@ class WorkflowRunWrapper:
                 attributes[key] = agent_details[key]
         return attributes
 
+    def _record_instance(self, instance_id: str) -> None:
+        """Link the scheduled instance and its activities to the current span."""
+        if not instance_id:
+            return
+        trace_api.get_current_span().set_attribute("workflow.instance_id", instance_id)
+        self._store_context(instance_id)
+
     @staticmethod
     def _store_context(instance_id: str) -> None:
         context = extract_otel_context()
@@ -238,7 +249,7 @@ class WorkflowMonitorWrapper:
         self._tracer = tracer
 
     def __call__(self, wrapped: Any, instance: Any, args: Any, kwargs: Any) -> Any:
-        arguments = bind_arguments(wrapped, instance, *args, **kwargs)
+        arguments = bind_arguments(wrapped, *args, **kwargs)
         detach = bool(arguments.get("detach"))
         if detach:
             # Orchestrator path – just invoke underlying method.
@@ -269,12 +280,6 @@ class WorkflowMonitorWrapper:
             if key in agent_details and agent_details[key] is not None:
                 attributes[key] = agent_details[key]
 
-        suppress_token = None
-        if context_api:
-            suppress_token = context_api.attach(
-                context_api.set_value(WORKFLOW_RUN_SUPPRESSION_KEY, True)
-            )
-
         async def _async_call():
             bound = wrapped.__get__(instance, type(instance))
             span_attributes = _finalize_attributes(attributes, agent_details)
@@ -283,6 +288,7 @@ class WorkflowMonitorWrapper:
                     span_name, attributes=span_attributes
                 ) as span,
                 agent_invocation_scope(),
+                workflow_run_span_suppressed(),
             ):
                 try:
                     result = await bound(*args, **kwargs)
@@ -297,32 +303,29 @@ class WorkflowMonitorWrapper:
                     span.record_exception(exc)
                     raise
 
-        try:
-            if asyncio.iscoroutinefunction(wrapped):
-                return _async_call()
-            bound = wrapped.__get__(instance, type(instance))
-            span_attributes = _finalize_attributes(attributes, agent_details)
-            with (
-                self._tracer.start_as_current_span(
-                    span_name, attributes=span_attributes
-                ) as span,
-                agent_invocation_scope(),
-            ):
-                try:
-                    result = bound(*args, **kwargs)
-                    span.set_attribute(
-                        OUTPUT_VALUE, safe_json_dumps(_normalize_output(result))
-                    )
-                    span.set_status(Status(StatusCode.OK))
-                    return result
-                except Exception as exc:  # noqa: BLE001
-                    span.set_status(Status(StatusCode.ERROR, str(exc)))
-                    span.set_attribute("error.type", type(exc).__qualname__)
-                    span.record_exception(exc)
-                    raise
-        finally:
-            if suppress_token is not None and context_api:
-                context_api.detach(suppress_token)
+        if asyncio.iscoroutinefunction(wrapped):
+            return _async_call()
+        bound = wrapped.__get__(instance, type(instance))
+        span_attributes = _finalize_attributes(attributes, agent_details)
+        with (
+            self._tracer.start_as_current_span(
+                span_name, attributes=span_attributes
+            ) as span,
+            agent_invocation_scope(),
+            workflow_run_span_suppressed(),
+        ):
+            try:
+                result = bound(*args, **kwargs)
+                span.set_attribute(
+                    OUTPUT_VALUE, safe_json_dumps(_normalize_output(result))
+                )
+                span.set_status(Status(StatusCode.OK))
+                return result
+            except Exception as exc:  # noqa: BLE001
+                span.set_status(Status(StatusCode.ERROR, str(exc)))
+                span.set_attribute("error.type", type(exc).__qualname__)
+                span.record_exception(exc)
+                raise
 
 
 __all__ = [

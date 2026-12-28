@@ -19,6 +19,7 @@ import logging
 import os
 import uuid
 from threading import Lock, Thread
+from types import MethodType
 from typing import (
     Any,
     AsyncIterator,
@@ -612,10 +613,13 @@ class AgentRunner(WorkflowRunner):
         that ``schedule_new_workflow`` schedules the correct registered workflow
         (e.g. ``"frodo_agent_workflow"``) rather than the generic method name.
         The Dapr SDK accepts either a callable or a plain string; passing a stub
-        with the right ``__name__`` keeps the call-site uniform.
+        with the right ``__name__`` keeps the call-site uniform. The stub is bound
+        to ``agent``, like a real entry method, so that tracing can read the
+        agent's metadata from ``__self__``.
 
         Returns:
-            A callable whose ``__name__`` matches the registered workflow name.
+            A callable bound to ``agent`` whose ``__name__`` matches the registered
+            workflow name.
 
         Raises:
             RuntimeError: If zero or multiple @workflow_entry methods are found.
@@ -643,7 +647,7 @@ class AgentRunner(WorkflowRunner):
                 pass
 
             _stub.__name__ = registered_name
-            return _stub
+            return MethodType(_stub, agent)
 
         return candidates[0]
 
