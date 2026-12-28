@@ -16,6 +16,7 @@
 from unittest.mock import AsyncMock, patch
 
 import pytest
+from pydantic import ValidationError
 
 from dapr_agents.tool.base import AgentTool
 from dapr_agents.tool.executor import AgentToolExecutor
@@ -52,6 +53,24 @@ class TestAgentToolExecutorRegisterTool:
         assert tool is not None
         assert tool.name == "my_function"
         assert "Adds two numbers" in tool.description
+
+    @pytest.mark.asyncio
+    async def test_construct_with_plain_function(self):
+        """Test passing an undecorated function in ``tools``."""
+
+        def add(a: int, b: int) -> int:
+            """Add two numbers."""
+            return a + b
+
+        executor = AgentToolExecutor(tools=[add])
+
+        assert executor.get_tool_names() == ["add"]
+        assert await executor.run_tool("add", a=1, b=2) == 3
+
+    def test_construct_with_unsupported_value_raises_validation_error(self):
+        """Test that a value that is neither a tool nor a callable is reported."""
+        with pytest.raises(ValidationError):
+            AgentToolExecutor(tools=[42])
 
     def test_register_tool_name_normalization(self):
         """Test that tool lookup uses normalized names (lowercase, no spaces/underscores)."""

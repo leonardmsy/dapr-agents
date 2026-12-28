@@ -77,10 +77,13 @@ class AgentTool(BaseModel):
 
     @model_validator(mode="before")
     @classmethod
-    def set_name_and_description(cls, values: dict) -> dict:
+    def set_name_and_description(cls, values: Any) -> Any:
         """
         Validator to dynamically set `name` and `description` before validation.
         """
+        # A union such as `AgentTool | Callable` also tries this model on functions.
+        if not isinstance(values, dict):
+            return values
         func = values.get("func")
         if func:
             values.setdefault("name", func.__name__)

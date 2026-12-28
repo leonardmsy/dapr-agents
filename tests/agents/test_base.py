@@ -144,6 +144,18 @@ class TestAgentBaseClass:
         assert agent_with_tools.tools[0].name == "test_tool"
         assert agent_with_tools.tool_executor is not None
 
+    def test_agent_with_plain_function_tool(self, mock_llm_client):
+        """An undecorated function is offered to the LLM and listed in the metadata."""
+
+        def add(a: int, b: int) -> int:
+            """Add two numbers."""
+            return a + b
+
+        agent = ConcreteAgentBase(name="ToolAgent", tools=[add], llm=mock_llm_client)
+
+        assert [tool.name for tool in agent.get_llm_tools()] == ["add"]
+        assert [tool.name for tool in agent.agent_metadata.tools] == ["add"]
+
     @pytest.mark.parametrize(
         ("has_tools", "tool_choice", "expected"),
         [
