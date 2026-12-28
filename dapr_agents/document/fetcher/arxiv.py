@@ -16,10 +16,16 @@ from dapr_agents.types.document import Document
 from typing import List, Dict, Optional, Union, Any
 from datetime import datetime
 from pathlib import Path
+from urllib.parse import urlparse
 import re
 import logging
 
+import requests
+
 logger = logging.getLogger(__name__)
+
+DOWNLOAD_HOST = "export.arxiv.org"
+DOWNLOAD_TIMEOUT_SECONDS = 60
 
 
 class ArxivFetcher(FetcherBase):
@@ -99,7 +105,7 @@ class ArxivFetcher(FetcherBase):
             sort_by=kwargs.get("sort_by", arxiv.SortCriterion.SubmittedDate),
             sort_order=kwargs.get("sort_order", arxiv.SortOrder.Descending),
         )
-        results = list(search.results())
+        results = list(arxiv.Client().results(search))
         logger.info(f"Found {len(results)} results for query: {query}")
 
         return self._process_results(results, download, dirpath, include_summary)
@@ -143,7 +149,7 @@ class ArxivFetcher(FetcherBase):
         logger.info(f"Searching for paper by ID: {content_id}")
         try:
             search = arxiv.Search(id_list=[content_id])
-            result = next(search.results(), None)
+            result = next(arxiv.Client().results(search), None)
             if not result:
                 logger.warning(f"No result found for ID: {content_id}")
                 return None
@@ -204,14 +210,48 @@ class ArxivFetcher(FetcherBase):
         """
         try:
             dirpath.mkdir(parents=True, exist_ok=True)
-            filename = result._get_default_filename()
-            file_path = dirpath / filename
+            file_path = dirpath / self._pdf_filename(result)
             logger.info(f"Downloading paper to {file_path}")
-            result.download_pdf(dirpath=str(dirpath), filename=filename)
+            response = requests.get(
+                self._pdf_download_url(result), timeout=DOWNLOAD_TIMEOUT_SECONDS
+            )
+            response.raise_for_status()
+            file_path.write_bytes(response.content)
             return str(file_path)
         except Exception as e:
             logger.error(f"Failed to download paper {result.title}: {e}")
             return None
+
+    def _pdf_filename(self, result: Any) -> str:
+        """
+        Build a filename such as '1706.03762v7.Attention_Is_All_You_Need.pdf'.
+
+        Args:
+            result (Any): The arXiv result object.
+
+        Returns:
+            str: The filename, without characters that are unsafe in a path.
+        """
+        paper_id = result.get_short_id().replace("/", "_")
+        title = re.sub(r"[^\w]", "_", result.title or "UNTITLED")
+        return f"{paper_id}.{title}.pdf"
+
+    def _pdf_download_url(self, result: Any) -> str:
+        """
+        Get the paper's PDF URL on the host that arXiv sets aside for programs.
+
+        Args:
+            result (Any): The arXiv result object.
+
+        Returns:
+            str: The URL to download the PDF from.
+
+        Raises:
+            ValueError: If arXiv lists no PDF for the paper.
+        """
+        if not result.pdf_url:
+            raise ValueError("No PDF is available for this paper.")
+        return urlparse(result.pdf_url)._replace(netloc=DOWNLOAD_HOST).geturl()
 
     def _format_result_metadata(
         self,
