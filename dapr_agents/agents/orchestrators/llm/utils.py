@@ -122,8 +122,9 @@ def restructure_plan(
             # Preserve existing substeps when updating step
             existing_substeps = step_entry.get("substeps")
             step_entry.update(update)
-            # Restore substeps if they were present and not explicitly updated
-            if existing_substeps is not None and "substeps" not in update:
+            # Restore substeps if they were present and not explicitly updated.
+            # An update dumped from PlanStep always has the key, with null if unset.
+            if existing_substeps is not None and update.get("substeps") is None:
                 step_entry["substeps"] = existing_substeps
 
     return plan
