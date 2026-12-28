@@ -13,8 +13,10 @@
 
 """Tests for orchestration strategies."""
 
+from types import SimpleNamespace
 from unittest.mock import Mock
 
+from dapr_agents.agents.durable import DurableAgent
 from dapr_agents.agents.orchestration import (
     AgentOrchestrationStrategy,
     RoundRobinOrchestrationStrategy,
@@ -207,6 +209,30 @@ class TestRandomOrchestrationStrategy:
         assert "final response" in final_message["content"]
         assert "agent3" in final_message["content"]
         assert final_message["name"] == "RandomOrch"
+
+
+class TestHandleResponse:
+    """Test cases for the activity that passes a reply to the strategy."""
+
+    def test_random_strategy_avoids_an_agent_with_a_space_in_its_name(self):
+        """An agent's reply carries a cleaned-up name, without the space."""
+        strategy = RandomOrchestrationStrategy()
+        orchestrator = SimpleNamespace(_orchestration_strategy=strategy)
+        state = strategy.initialize(
+            Mock(), "test task", {"Frodo Baggins": {}, "Samwise Gamgee": {}}
+        )
+
+        result = DurableAgent.handle_response(
+            orchestrator,
+            Mock(),
+            {
+                "state": state,
+                "response": {"name": "FrodoBaggins", "content": "done"},
+                "action": {"agent": "Frodo Baggins"},
+            },
+        )
+
+        assert result["updated_state"]["previous_agent"] == "Frodo Baggins"
 
 
 class TestAgentOrchestrationStrategy:
