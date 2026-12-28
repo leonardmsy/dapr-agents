@@ -88,7 +88,9 @@ class Mutate(HookDecision):
     run the step but adjust the incoming payload first. semantics vary by slot:
 
     * ``before_tool_call`` — ``payload`` *replaces* the tool's arguments dict.
-      the tool sees exactly what's in ``payload`` and nothing else.
+      the tool sees exactly what's in ``payload`` and nothing else. an agent
+      used as a tool, or another tool that runs in the workflow body, ignores
+      arguments that an llm may not set, such as ``target_app_id``.
     * ``before_llm_call`` — ``payload`` is *shallow-merged* into the existing
       llm generate kwargs. return only the keys you want to change
       (e.g. ``Mutate(payload={"messages": enriched})``); other kwargs like

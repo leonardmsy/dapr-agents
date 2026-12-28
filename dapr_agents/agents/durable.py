@@ -120,6 +120,7 @@ from dapr_agents.types import (
     UserMessage,
     ToolMessage,
     AssistantMessage,
+    ToolError,
     WorkflowRunStart,
     WorkflowStateConflictError,
 )
@@ -797,19 +798,10 @@ class DurableAgent(DurableExecutorMixin, AgentBase):
                                 tool_obj_check = self.tool_executor.get_tool(
                                     fn_name_check
                                 )
-                                raw_args_check = tc["function"].get("arguments", "")
-                                try:
-                                    hook_payload = (
-                                        json.loads(raw_args_check)
-                                        if raw_args_check
-                                        else {}
-                                    )
-                                except json.JSONDecodeError:
-                                    hook_payload = {}
                                 hook_ctx = ToolHookContext(
                                     step_name=fn_name_check,
                                     source=getattr(tool_obj_check, "source", "local"),
-                                    payload=hook_payload,
+                                    payload=self._tool_arguments_for_review(tc),
                                     tool_call_id=tc["id"],
                                 )
                                 decision = None
@@ -948,13 +940,14 @@ class DurableAgent(DurableExecutorMixin, AgentBase):
                             if tool_obj and isinstance(
                                 tool_obj, WorkflowContextInjectedTool
                             ):
-                                raw_args = tc["function"].get("arguments", "")
                                 try:
-                                    args = json.loads(raw_args) if raw_args else {}
-                                except json.JSONDecodeError as exc:
-                                    raise AgentError(
-                                        f"Failed to decode tool arguments for '{fn_name}': {exc}"
-                                    ) from exc
+                                    args = self._workflow_tool_arguments(tool_obj, tc)
+                                except ToolError as exc:
+                                    ordered[idx] = self._rejected_call_message(tc, exc)
+                                    logger.info(
+                                        f"Skipping tool '{fn_name}': {exc} (instance={ctx.instance_id})"
+                                    )
+                                    continue
                                 # Only pass _child_instance_id for AgentWorkflowTool instances
                                 # (agent-as-tool calls), not for other WorkflowContextInjectedTool types
                                 call_kwargs = {
@@ -1439,19 +1432,10 @@ class DurableAgent(DurableExecutorMixin, AgentBase):
                                 tool_obj_check = self.tool_executor.get_tool(
                                     fn_name_check
                                 )
-                                raw_args_check = tc["function"].get("arguments", "")
-                                try:
-                                    hook_payload = (
-                                        json.loads(raw_args_check)
-                                        if raw_args_check
-                                        else {}
-                                    )
-                                except json.JSONDecodeError:
-                                    hook_payload = {}
                                 hook_ctx = ToolHookContext(
                                     step_name=fn_name_check,
                                     source=getattr(tool_obj_check, "source", "local"),
-                                    payload=hook_payload,
+                                    payload=self._tool_arguments_for_review(tc),
                                     tool_call_id=tc["id"],
                                 )
                                 decision = None
@@ -1590,13 +1574,14 @@ class DurableAgent(DurableExecutorMixin, AgentBase):
                             if tool_obj and isinstance(
                                 tool_obj, WorkflowContextInjectedTool
                             ):
-                                raw_args = tc["function"].get("arguments", "")
                                 try:
-                                    args = json.loads(raw_args) if raw_args else {}
-                                except json.JSONDecodeError as exc:
-                                    raise AgentError(
-                                        f"Failed to decode tool arguments for '{fn_name}': {exc}"
-                                    ) from exc
+                                    args = self._workflow_tool_arguments(tool_obj, tc)
+                                except ToolError as exc:
+                                    ordered[idx] = self._rejected_call_message(tc, exc)
+                                    logger.info(
+                                        f"Skipping tool '{fn_name}': {exc} (instance={ctx.instance_id})"
+                                    )
+                                    continue
                                 # Only pass _child_instance_id for AgentWorkflowTool instances
                                 # (agent-as-tool calls), not for other WorkflowContextInjectedTool types
                                 call_kwargs = {
@@ -1991,6 +1976,68 @@ class DurableAgent(DurableExecutorMixin, AgentBase):
 
         return final_message
 
+    @staticmethod
+    def _tool_arguments_for_review(tool_call: Dict[str, Any]) -> Dict[str, Any]:
+        """
+        Decode the arguments of a tool call for hooks and approvers.
+
+        Arguments that aren't a JSON object are shown as empty. Such a call never
+        reaches the tool, because decoding them for the tool fails.
+        """
+        raw_args = tool_call.get("function", {}).get("arguments", "")
+        try:
+            arguments = json.loads(raw_args) if raw_args else {}
+        except json.JSONDecodeError:
+            return {}
+        return arguments if isinstance(arguments, dict) else {}
+
+    @staticmethod
+    def _workflow_tool_arguments(
+        tool_obj: WorkflowContextInjectedTool, tool_call: Dict[str, Any]
+    ) -> Dict[str, Any]:
+        """
+        Decode the arguments of a call to a tool that runs in the workflow body.
+
+        Only arguments the LLM may set are kept, also when a ``before_tool_call``
+        hook replaced them with ``Mutate``.
+
+        Upgrade note: this is not behind a patch. One patch would let the LLM keep
+        redirecting calls in runs in flight, and one per turn would add an event to
+        the history of every run on each turn. A run in flight can fail with a
+        non-determinism error if an undeclared argument already changed one of
+        its calls, or if it is still finishing after arguments that failed it.
+        Drain or restart those runs before upgrading.
+
+        Raises:
+            ToolError: If the tool can't accept the arguments.
+        """
+        fn_name = tool_call["function"]["name"]
+        raw_args = tool_call["function"].get("arguments", "")
+        try:
+            sent = json.loads(raw_args) if raw_args else {}
+        except ValueError as exc:
+            raise ToolError(f"Invalid JSON in tool args: {exc}") from exc
+        accepted = tool_obj.accept_llm_arguments(sent)
+        ignored = sorted(set(sent) - set(accepted))
+        if ignored:
+            logger.warning(
+                f"Ignoring arguments that tool '{fn_name}' doesn't declare: {ignored}"
+            )
+        return accepted
+
+    @staticmethod
+    def _rejected_call_message(
+        tool_call: Dict[str, Any], error: ToolError
+    ) -> Dict[str, Any]:
+        """Tell the LLM why its call was not executed, so that it can correct it."""
+        fn_name = tool_call["function"]["name"]
+        return ToolMessage(
+            content=f"Tool '{fn_name}' was not executed: {error}",
+            role="tool",
+            name=fn_name,
+            tool_call_id=tool_call["id"],
+        ).model_dump()
+
     def _schedule_run_tool(
         self, ctx: wf.DaprWorkflowContext, activity_input: Dict[str, Any]
     ) -> Any:
@@ -2122,12 +2169,6 @@ class DurableAgent(DurableExecutorMixin, AgentBase):
             uuid.uuid5(uuid.NAMESPACE_DNS, f"{instance_id}:{tool_call_id}")
         )
 
-        raw_args = tool_call.get("function", {}).get("arguments", "")
-        try:
-            tool_args = json.loads(raw_args) if raw_args else {}
-        except json.JSONDecodeError:
-            tool_args = {}
-
         if source is None:
             tool_obj = self.tool_executor.get_tool(fn_name)
             source = getattr(tool_obj, "source", "local")
@@ -2138,7 +2179,7 @@ class DurableAgent(DurableExecutorMixin, AgentBase):
             step_kind="tool",
             source=source,
             tool_call_id=tool_call_id,
-            tool_arguments=tool_args,
+            tool_arguments=self._tool_arguments_for_review(tool_call),
             timeout_seconds=timeout_seconds,
             instructions=decision.instructions,
         )
