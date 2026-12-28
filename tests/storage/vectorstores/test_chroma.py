@@ -11,7 +11,13 @@
 # limitations under the License.
 #
 
+import sys
+from types import ModuleType, SimpleNamespace
+from typing import Any, Dict, List
+
 import pytest
+
+from dapr_agents.document.embedder.base import EmbedderBase
 
 # ChromaVectorStore only imports the `chromadb` package lazily inside
 # model_post_init, so the class itself (and its pure-Python methods, e.g.
@@ -96,6 +102,101 @@ class TestChromaVectorStore:
             )
             assert vector_store is not None
             assert vector_store.name == name
+
+
+class FakeEmbedder(EmbedderBase):
+    """Embedder that needs no model."""
+
+    def embed(self, query: str, **kwargs: Any) -> List[Any]:
+        return [0.0]
+
+
+class FakeCollection:
+    def __init__(self) -> None:
+        self.deleted = False
+        self._documents: List[str] = []
+
+    def add(self, documents: List[str], **kwargs: Any) -> None:
+        self._require_exists()
+        self._documents.extend(documents)
+
+    def count(self) -> int:
+        self._require_exists()
+        return len(self._documents)
+
+    def _require_exists(self) -> None:
+        if self.deleted:
+            raise RuntimeError("Collection does not exist.")
+
+
+class FakeChromaClient:
+    """In-memory stand-in for a Chroma client that holds several collections."""
+
+    def __init__(self) -> None:
+        self._collections: Dict[str, FakeCollection] = {}
+
+    def get_or_create_collection(self, name: str, **kwargs: Any) -> FakeCollection:
+        return self._collections.setdefault(name, FakeCollection())
+
+    def delete_collection(self, name: str) -> None:
+        self._collections.pop(name).deleted = True
+
+    def reset(self) -> None:
+        for name in list(self._collections):
+            self.delete_collection(name)
+
+
+@pytest.fixture
+def fake_chromadb(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Replace the optional `chromadb` package with one in-memory database."""
+    client = FakeChromaClient()
+    chromadb_module = ModuleType("chromadb")
+    chromadb_module.Client = lambda settings: client
+    config_module = ModuleType("chromadb.config")
+    config_module.Settings = SimpleNamespace
+    monkeypatch.setitem(sys.modules, "chromadb", chromadb_module)
+    monkeypatch.setitem(sys.modules, "chromadb.config", config_module)
+
+
+@pytest.mark.usefixtures("fake_chromadb")
+class TestChromaVectorStoreReset:
+    @staticmethod
+    def _make_store(name: str) -> ChromaVectorStore:
+        return ChromaVectorStore(name=name, embedding_function=FakeEmbedder())
+
+    def test_reset_empties_the_collection(self) -> None:
+        store = self._make_store("chat")
+        store.add(["hi"])
+
+        store.reset()
+
+        assert store.count() == 0
+
+    def test_store_accepts_documents_after_reset(self) -> None:
+        store = self._make_store("chat")
+        store.add(["hi"])
+        store.reset()
+
+        store.add(["hello again"])
+
+        assert store.count() == 1
+
+    def test_reset_recovers_after_an_interrupted_reset(self) -> None:
+        store = self._make_store("chat")
+        store.client.delete_collection("chat")
+
+        store.reset()
+
+        assert store.count() == 0
+
+    def test_reset_keeps_other_collections(self) -> None:
+        chat = self._make_store("chat")
+        knowledge = self._make_store("knowledge")
+        knowledge.add(["handbook"])
+
+        chat.reset()
+
+        assert knowledge.count() == 1
 
 
 class TestChromaVectorStoreGet:

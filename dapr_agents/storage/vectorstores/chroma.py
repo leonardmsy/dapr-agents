@@ -100,14 +100,17 @@ class ChromaVectorStore(VectorStoreBase):
 
         # Initialize Chroma client and collection
         self.client: Client = Client(settings=self.settings)
-        self.collection = self.client.get_or_create_collection(
+        self.collection = self._get_or_create_collection()
+
+        logger.info(f"ChromaVectorStore initialized with collection: {self.name}")
+        super().model_post_init(__context)
+
+    def _get_or_create_collection(self) -> Any:
+        return self.client.get_or_create_collection(
             name=self.name,
             embedding_function=self.embedding_function,
             metadata={"hnsw:space": "cosine"},
         )
-
-        logger.info(f"ChromaVectorStore initialized with collection: {self.name}")
-        super().model_post_init(__context)
 
     def add(
         self,
@@ -189,9 +192,15 @@ class ChromaVectorStore(VectorStoreBase):
             for item_id, item_meta, item_doc in zip(item_ids, metadatas, documents)
         ]
 
-    def reset(self):
-        """Resets the Chroma database."""
-        self.client.reset()
+    def reset(self) -> None:
+        """
+        Deletes every item in this store's collection and leaves the store ready for use.
+        Other collections in the same Chroma database are kept.
+        """
+        # An interrupted reset leaves no collection, and Chroma can't delete a missing one.
+        self._get_or_create_collection()
+        self.client.delete_collection(self.name)
+        self.collection = self._get_or_create_collection()
 
     def update(
         self,
