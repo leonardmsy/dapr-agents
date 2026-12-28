@@ -46,6 +46,30 @@ from dapr_agents.types.message import (
 logger = logging.getLogger(__name__)
 
 
+_SECRET_PARAMS = frozenset(
+    {
+        "api_key",
+        "aws_access_key_id",
+        "aws_secret_access_key",
+        "aws_session_token",
+        "azure_ad_token",
+        "azure_password",
+        "client_secret",
+        "extra_headers",
+        "headers",
+        "vertex_credentials",
+    }
+)
+
+
+def _mask_secrets(params: Dict[str, Any]) -> Dict[str, Any]:
+    """Return a copy of the request params with credential values masked, for logging."""
+    return {
+        name: "***" if name in _SECRET_PARAMS else value
+        for name, value in params.items()
+    }
+
+
 class LiteLLMChatClient(LiteLLMClientBase, ChatClientBase):
     """
     LiteLLM Chat Client for Dapr Agents.
@@ -157,7 +181,7 @@ class LiteLLMChatClient(LiteLLMClientBase, ChatClientBase):
 
         try:
             logger.info("Calling LiteLLM completion...")
-            logger.debug(f"LiteLLM request params: {params}")
+            logger.debug(f"LiteLLM request params: {_mask_secrets(params)}")
             resp = litellm.completion(**params)
             logger.info("LiteLLM response received.")
             return ResponseHandler.process_response(
