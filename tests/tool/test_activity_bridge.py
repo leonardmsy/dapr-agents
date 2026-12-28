@@ -119,6 +119,13 @@ class TestBridgeSelection:
         assert not any(isinstance(t, WorkflowContextInjectedTool) for t in tools)
         assert "a" in tools[1].args_model.model_json_schema()["properties"]
 
+    def test_wrapped_tools_keep_their_source(self):
+        tools = bridge_workflow_tools(
+            [agent_to_tool("helper", "Helps"), _mcp_tool()],
+            _context(FakeWorkflowClient()),
+        )
+        assert [t.source for t in tools] == ["local", "mcp"]
+
     def test_ask_user_and_cross_app_agents_are_left_out(self):
         tools = bridge_workflow_tools(
             [

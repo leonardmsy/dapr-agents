@@ -93,4 +93,5 @@ def mcp_tool_def_to_workflow_tool(
         description=tool_def.description,
         func=_executor,
         args_model=args_model,
+        source="mcp",
     )

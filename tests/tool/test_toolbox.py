@@ -75,6 +75,12 @@ class TestFromToolbox:
         assert agent_tool.args_model is not None
         assert "user_id" in agent_tool.args_model.model_fields
 
+    def test_tool_is_labelled_as_mcp(self):
+        """Toolbox serves its tools over MCP, so hooks must see them as such."""
+        mock_tool = MockToolboxSyncTool(name="get_user", description="Fetches a user")
+
+        assert AgentTool.from_toolbox(mock_tool).source == "mcp"
+
     def test_tool_with_multiple_params(self):
         """Test conversion with multiple parameters including optional ones."""
         mock_tool = MockToolboxSyncTool(

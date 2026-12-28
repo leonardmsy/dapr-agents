@@ -302,6 +302,7 @@ class AgentTool(BaseModel):
             description=tool_description,
             func=executor,
             args_model=tool_args_model,
+            source="mcp",
         )
 
     @classmethod

@@ -103,4 +103,5 @@ def make_mcp_gateway_via_child_workflow_tool(
         ),
         func=_executor,
         args_model=Args,
+        source="mcp",
     )

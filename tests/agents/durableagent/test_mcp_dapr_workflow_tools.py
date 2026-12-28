@@ -274,6 +274,9 @@ class TestMCPToolConversion:
                 f"Expected WorkflowContextInjectedTool, got {type(tool)} for '{tool.name}'"
             )
 
+    def test_tools_are_labelled_as_mcp(self):
+        assert {tool.source for tool in _make_mcp_tools()} == {"mcp"}
+
     def test_regular_tool_is_not_workflow_context_injected(self):
         assert not isinstance(_make_regular_tool(), WorkflowContextInjectedTool)
 

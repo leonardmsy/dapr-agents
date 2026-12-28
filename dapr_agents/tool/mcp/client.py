@@ -680,6 +680,7 @@ class MCPClient(BaseModel):
             description=tool_docs,
             func=tool_func,
             args_model=args_model,
+            source="mcp",
         )
 
     def _tool_call_headers(self, server_name: str) -> Dict[str, str]:
