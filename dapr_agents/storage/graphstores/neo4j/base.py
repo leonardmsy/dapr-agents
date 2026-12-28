@@ -85,7 +85,9 @@ class Neo4jGraphStore(GraphStoreBase):
                     database=self.client.database
                 ) as session:
                     # Pass the correct parameter name
-                    session.run(query, {"data": batch})
+                    result = session.run(query, {"data": batch})
+                    # The driver reports most write errors only when the result is read.
+                    result.consume()
                     logger.info(
                         "Processed batch %d/%d", i // batch_size + 1, total_batches
                     )
@@ -137,7 +139,7 @@ class Neo4jGraphStore(GraphStoreBase):
             WITH labeled_node AS n, embedding
             CALL apoc.do.when(
                 embedding IS NOT NULL,
-                'CALL db.create.setNodeVectorProperty(n, "embedding", $embedding) YIELD node RETURN node',
+                'CALL db.create.setNodeVectorProperty(n, "embedding", $embedding) RETURN n',
                 'RETURN n',
                 {{n: n, embedding: embedding}}
             ) YIELD value AS final_node
@@ -452,15 +454,15 @@ class Neo4jGraphStore(GraphStoreBase):
         ON (n.{property})
         OPTIONS {{
             indexConfig: {{
-                'vector.dimensions': {dimensions},
-                'vector.similarity_function': '{similarity_function}'
+                `vector.dimensions`: {dimensions},
+                `vector.similarity_function`: '{similarity_function}'
             }}
         }}
         """
 
         try:
             with self.client.driver.session(database=self.database) as session:
-                session.run(query)
+                session.run(query).consume()
                 logger.info(
                     "Vector index `%s` for label `%s` on property `%s` created successfully.",
                     index_name,
