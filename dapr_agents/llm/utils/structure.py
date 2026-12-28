@@ -519,9 +519,10 @@ class StructureHandler:
 
         - Expands all local $refs by resolving them from the $defs section.
         - Ensures "additionalProperties": false for object schemas.
-        - Removes default values and lists every property as required. A property accepts
-          null only if its own type does, so the model can't send a null that Pydantic rejects.
-          In a hand-written schema, mark optional properties as nullable yourself.
+        - Moves default values to the descriptions and lists every property as required. A
+          property accepts null only if its own type does, so the model can't send a null
+          that Pydantic rejects. In a hand-written schema, mark optional properties as
+          nullable yourself.
         - Ensures all `array` schemas define `items`, and removes `uniqueItems`.
 
         Args:
@@ -538,12 +539,11 @@ class StructureHandler:
             schema.setdefault("additionalProperties", False)
 
             for key, value in schema.get("properties", {}).items():
-                schema["properties"][key] = StructureHandler.enforce_strict_json_schema(
-                    value
+                schema["properties"][key] = (
+                    StructureHandler._move_default_to_description(
+                        StructureHandler.enforce_strict_json_schema(value)
+                    )
                 )
-
-                # Remove default values (not allowed by OpenAI)
-                schema["properties"][key].pop("default", None)
 
             # Strict mode requires every property to be listed as required
             schema["required"] = list(schema.get("properties", {}))
@@ -577,6 +577,24 @@ class StructureHandler:
                     for subschema in schema[key]
                 ]
 
+        return schema
+
+    @staticmethod
+    def _move_default_to_description(schema: Dict[str, Any]) -> Dict[str, Any]:
+        """
+        Return a copy of a property's schema that states its default as text.
+
+        OpenAI doesn't allow the `default` keyword. Without the text, a model that must
+        give every property invents a value when the input doesn't mention it.
+        Pydantic doesn't export a `default_factory`, so those defaults aren't stated.
+        """
+        schema = dict(schema)
+        default = schema.pop("default", None)
+        if default is not None:
+            default_json = json.dumps(default, ensure_ascii=False, default=str)
+            note = f"Use {default_json} if the input does not say."
+            description = schema.get("description")
+            schema["description"] = f"{description}\n{note}" if description else note
         return schema
 
     @staticmethod

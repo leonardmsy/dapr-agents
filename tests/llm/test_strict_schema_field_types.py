@@ -73,6 +73,52 @@ def test_every_property_is_required_and_has_no_default():
     assert all("default" not in prop for prop in schema["properties"].values())
 
 
+@pytest.mark.parametrize(
+    ("field", "default"),
+    [
+        ("stops", "0"),
+        ("price", "0.0"),
+        ("currency", '"USD"'),
+        ("refundable", "false"),
+    ],
+)
+def test_default_is_stated_in_the_description(field, default):
+    assert (
+        _strict_properties(Flight)[field]["description"]
+        == f"Use {default} if the input does not say."
+    )
+
+
+def test_default_text_follows_the_description():
+    class Order(BaseModel):
+        city: str = Field("Zürich", description="Where to deliver")
+
+    assert (
+        _strict_properties(Order)["city"]["description"]
+        == 'Where to deliver\nUse "Zürich" if the input does not say.'
+    )
+
+
+def test_default_that_is_not_a_scalar_is_stated_as_json():
+    class Seat(BaseModel):
+        row: int
+
+    class Order(BaseModel):
+        extras: List[str] = []
+        seat: Seat = Seat(row=7)
+
+    properties = _strict_properties(Order)
+
+    assert properties["extras"]["description"] == "Use [] if the input does not say."
+    assert (
+        properties["seat"]["description"] == 'Use {"row": 7} if the input does not say.'
+    )
+
+
+def test_field_that_defaults_to_null_gets_no_default_text():
+    assert "description" not in _strict_properties(Flight)["meal"]
+
+
 def test_union_with_a_list_keeps_every_member():
     properties = _strict_properties(Person)
 
