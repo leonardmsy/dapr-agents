@@ -183,8 +183,7 @@ def _run_child_workflow(
 def _accepted_kwargs(tool: AgentTool, hidden: Dict[str, Any]) -> Dict[str, Any]:
     """Keep the hidden kwargs the tool's function can take.
 
-    Tools built directly on ``WorkflowContextInjectedTool`` (for example
-    ``make_mcp_gateway_via_child_workflow_tool``) may accept only ``ctx``.
+    Tools built directly on ``WorkflowContextInjectedTool`` may accept only ``ctx``.
     """
     try:
         params = inspect.signature(tool.func).parameters if tool.func else {}
