@@ -96,7 +96,7 @@ def find_step_in_plan(
             if substep is None:
                 return step_entry
 
-            for sub in step_entry.get("substeps", []):
+            for sub in step_entry.get("substeps") or []:
                 if sub["substep"] == substep:
                     return sub
     return None
