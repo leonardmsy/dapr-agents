@@ -3694,7 +3694,9 @@ class DurableAgent(DurableExecutorMixin, AgentBase):
             # Models, not dicts: the template keeps a model's ``name`` but
             # rebuilds a dict from its role and content alone.
             chat_history=[
-                MessageContent(**m) for m in self._recent_broadcasts() + chat_history
+                MessageContent(**m)
+                for m in self._recent_broadcasts()
+                + self._without_own_name(chat_history)
             ],
         )
 
@@ -3926,6 +3928,24 @@ class DurableAgent(DurableExecutorMixin, AgentBase):
         self._remember(history_id, conversation + [assistant_message], execution)
         return assistant_message
 
+    def _without_own_name(self, messages: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+        """
+        Return ``messages`` without this agent's name on its own earlier replies.
+
+        Their role already says who wrote them. OpenRouter writes the name in front
+        of the text for some models ("Boss: ..."), and the model then starts its own
+        answers that way. The names of other agents stay.
+        """
+        own_names = (self.name, sanitize_openai_tool_name(self.name))
+        return [
+            {key: value for key, value in message.items() if key != "name"}
+            if isinstance(message, dict)
+            and message.get("role") == "assistant"
+            and message.get("name") in own_names
+            else message
+            for message in messages
+        ]
+
     def _call_llm_legacy(
         self,
         ctx: wf.WorkflowActivityContext,
@@ -4004,6 +4024,9 @@ class DurableAgent(DurableExecutorMixin, AgentBase):
                 self.text_formatter.print_message(
                     self._label_message_with_source(user_copy, source)
                 )
+
+        if not isinstance(messages, str):  # a string template renders to text
+            messages = self._without_own_name(messages)
 
         # Build generate kwargs. When the caller requested structured output
         # AND the conversation isn't mid-tool-loop (no tool_calls on the last

@@ -45,6 +45,7 @@ from dapr_agents.types import (
     AssistantMessage,
     LLMChatCandidate,
     LLMChatResponse,
+    MessageContent,
 )
 from dapr_agents.types.message import FunctionCall, ToolCall
 from tests.agents.durableagent.test_durable_executor import (  # noqa: F401
@@ -309,15 +310,44 @@ class TestAgentRun:
             assert reply["role"] == "tool"
             assert reply["tool_call_id"] == f"c{i}"
             assert reply["content"] == "5"
-        # The LLM still sees the whole conversation, built from the cache,
-        # with each earlier message's name, as when it came from a stored record.
+        # The LLM still sees the whole conversation, built from the cache.
         last_prompt = [m for m in llm.prompts[-1] if m["role"] != "system"]
         assert [m["role"] for m in last_prompt] == ["user"] + ["assistant", "tool"] * 4
-        assert {m["name"] for m in last_prompt if m["role"] == "assistant"} == {
-            "HistoryAgent"
-        }
+        assert all("name" not in m for m in last_prompt if m["role"] == "assistant")
         assert {m["name"] for m in last_prompt if m["role"] == "tool"} == {ADD.name}
         assert all("id" not in m for m in last_prompt)
+
+    def test_only_the_agents_own_name_is_left_out_of_the_prompt(self):
+        agent = _agent(_ScriptedLLM([]))
+        agent.name = "History Agent"
+
+        prompt = agent._without_own_name(
+            [
+                {"role": "user", "content": "Hi", "name": "HistoryAgent"},
+                {"role": "assistant", "content": "a", "name": "HistoryAgent"},
+                {"role": "assistant", "content": "b", "name": "History Agent"},
+                {"role": "assistant", "content": "c", "name": "Writer"},
+            ]
+        )
+
+        assert [m.get("name") for m in prompt] == ["HistoryAgent", None, None, "Writer"]
+
+    def test_own_name_is_left_out_when_a_template_returns_message_objects(self):
+        llm = _ScriptedLLM(
+            [_tool_call_turn("c1"), _response(AssistantMessage(content="5"))]
+        )
+        agent = _agent(llm)
+        agent.prompting_helper.prompt_template = Mock(
+            format_prompt=lambda chat_history: list(chat_history)
+        )
+
+        _Sidecar(agent).run("add 2 and 3")
+
+        second_call = llm.mock.generate.call_args_list[1]
+        _task, reply, _tool_result = second_call.kwargs["messages"]
+        assert isinstance(reply, MessageContent)
+        assert reply.role == "assistant"
+        assert "name" not in reply.model_dump()
 
     def test_cold_worker_rebuilds_the_same_prompt_from_history(self):
         llm = _ScriptedLLM(
