@@ -377,6 +377,60 @@ def assert_json_output_supported(client: Anthropic, model: str) -> None:
         )
 
 
+# Limits that Anthropic's JSON outputs reject with a 400. Pydantic writes the second group
+# instead of the first when the limited field is a union. `minItems` is accepted up to 1.
+_UNSUPPORTED_LIMITS = (
+    "minimum",
+    "maximum",
+    "exclusiveMinimum",
+    "exclusiveMaximum",
+    "multipleOf",
+    "maxItems",
+    "ge",
+    "gt",
+    "le",
+    "lt",
+    "multiple_of",
+)
+_MAX_SUPPORTED_MIN_ITEMS = 1
+
+
+def _move_limits_to_descriptions(schema: dict[str, Any]) -> dict[str, Any]:
+    """Return a copy of `schema` that states every limit Anthropic rejects as text.
+
+    The model can still read the limits there, and Pydantic checks them on the response.
+    The SDK's `transform_schema` does the same but also turns `const` into text and
+    fails on fields without a type, such as `list[Any]`.
+    """
+    schema = _describe_own_limits(schema)
+    if "properties" in schema:
+        schema["properties"] = {
+            name: _move_limits_to_descriptions(property_schema)
+            for name, property_schema in schema["properties"].items()
+        }
+    if "items" in schema:
+        schema["items"] = _move_limits_to_descriptions(schema["items"])
+    for combiner in ("anyOf", "allOf"):
+        if combiner in schema:
+            schema[combiner] = [
+                _move_limits_to_descriptions(member) for member in schema[combiner]
+            ]
+    return schema
+
+
+def _describe_own_limits(schema: dict[str, Any]) -> dict[str, Any]:
+    """Return a copy of `schema` with its own limits as text, leaving nested schemas alone."""
+    schema = dict(schema)
+    limits = {name: schema.pop(name) for name in _UNSUPPORTED_LIMITS if name in schema}
+    if schema.get("minItems", 0) > _MAX_SUPPORTED_MIN_ITEMS:
+        limits["minItems"] = schema.pop("minItems")
+    if limits:
+        limits_text = ", ".join(f"{name}: {value}" for name, value in limits.items())
+        description = schema.get("description", "")
+        schema["description"] = f"{description} ({limits_text})".strip()
+    return schema
+
+
 def inject_json_request(
     params: dict[str, Any], response_format: type[BaseModel]
 ) -> None:
@@ -390,7 +444,10 @@ def inject_json_request(
         target_model.model_json_schema()
     )
     params["output_config"] = {
-        "format": {"type": "json_schema", "schema": strict_schema}
+        "format": {
+            "type": "json_schema",
+            "schema": _move_limits_to_descriptions(strict_schema),
+        }
     }
 
 
