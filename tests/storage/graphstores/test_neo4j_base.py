@@ -82,6 +82,55 @@ class TestAddRelationshipsTypeValidation:
         graph_store.add_relationships([rel])  # should not raise
 
 
+def _session(graph_store) -> MagicMock:
+    """Return the session that the store's `with driver.session()` blocks use."""
+    return graph_store.client.driver.session.return_value.__enter__.return_value
+
+
+class TestWriteErrors:
+    """Neo4j reports most write errors only when the query's result is read."""
+
+    @pytest.fixture
+    def failing_result(self, graph_store):
+        result = _session(graph_store).run.return_value
+        result.consume.side_effect = _FakeNeo4jError("write rejected")
+        return result
+
+    def test_add_nodes_raises_when_the_write_fails(self, graph_store, failing_result):
+        node = Node(id="1", label="Person", properties={"name": "Alice"})
+
+        with pytest.raises(ValueError, match="write rejected"):
+            graph_store.add_nodes([node])
+
+    def test_add_relationships_raises_when_the_write_fails(
+        self, graph_store, failing_result
+    ):
+        rel = Relationship(source_node_id="1", target_node_id="2", type="FRIEND")
+
+        with pytest.raises(ValueError, match="write rejected"):
+            graph_store.add_relationships([rel])
+
+
+class TestGeneratedCypher:
+    """Neo4j rejects these queries if the syntax is wrong; a fake driver can't."""
+
+    def test_add_nodes_does_not_yield_from_void_vector_procedure(self, graph_store):
+        node = Node(id="1", label="Doc", properties={}, embedding=[0.1, 0.2])
+
+        graph_store.add_nodes([node])
+
+        query = _session(graph_store).run.call_args.args[0]
+        assert "db.create.setNodeVectorProperty" in query
+        assert "$embedding) YIELD" not in query
+
+    def test_vector_index_options_are_quoted_with_backticks(self, graph_store):
+        graph_store.create_vector_index(label="Doc", property="embedding", dimensions=3)
+
+        query = _session(graph_store).run.call_args.args[0]
+        assert "`vector.dimensions`: 3" in query
+        assert "`vector.similarity_function`: 'cosine'" in query
+
+
 class TestCreateVectorIndexValidation:
     def test_rejects_invalid_label(self, graph_store):
         with pytest.raises(ValueError, match="node label"):
