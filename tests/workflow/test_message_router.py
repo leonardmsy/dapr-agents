@@ -13,6 +13,7 @@
 
 import asyncio
 import logging
+import threading
 import time
 import pytest
 from typing import Union, Optional, List
@@ -2318,6 +2319,43 @@ def test_shutdown_thread_swallows_close_error():
     subscription.close.side_effect = RuntimeError("boom")
     _shutdown_thread(thread, subscription, "messagepubsub", "orders")  # must not raise
     thread.join.assert_called_once()
+
+
+# ---- background outcome logging --------------------------------------------
+
+
+def test_message_is_acknowledged_before_its_workflow_finishes(filter_env, caplog):
+    mock_dapr, mock_wf = filter_env
+    acknowledged = threading.Event()
+    mock_dapr.subscribe.return_value.respond_success.side_effect = lambda _message: (
+        acknowledged.set()
+    )
+
+    def workflow_that_ends_after_the_ack(*_args, **_kwargs):
+        acknowledged_first = acknowledged.wait(timeout=2)
+        return MagicMock(
+            runtime_status=WorkflowStatus.FAILED,
+            failure_details=MagicMock(message=f"{acknowledged_first=}"),
+        )
+
+    mock_wf.wait_for_workflow_completion.side_effect = workflow_that_ends_after_the_ack
+
+    @message_router(pubsub="messagepubsub", topic="orders")
+    def handler(message: OrderCreated):
+        pass
+
+    with caplog.at_level(logging.ERROR):
+        _run_one_message(
+            mock_dapr,
+            mock_wf,
+            handler,
+            _make_cloudevent({"order_id": "1", "amount": 1.0, "customer": "Ada"}),
+        )
+        deadline = time.monotonic() + 4
+        while "acknowledged_first" not in caplog.text and time.monotonic() < deadline:
+            time.sleep(0.01)
+
+    assert "acknowledged_first=True" in caplog.text
 
 
 # ---- _log_workflow_outcome -------------------------------------------------
