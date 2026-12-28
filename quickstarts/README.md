@@ -117,6 +117,46 @@ spec:
 
 > **Note:** In production, you should store sensitive information like API keys in secrets by using a dedicated secret store.
 
+### Alternative: Runpod Serverless (vLLM)
+
+To run the model on a Runpod GPU, create a Serverless endpoint from the Runpod Hub's [vLLM worker](https://github.com/runpod-workers/worker-vllm). For `Qwen/Qwen3-8B` on a 24 GB GPU, set these environment variables on the endpoint so that agents can call tools:
+
+```text
+MODEL_NAME=Qwen/Qwen3-8B
+MAX_MODEL_LEN=16384
+ENABLE_AUTO_TOOL_CHOICE=true
+TOOL_CALL_PARSER=hermes
+REASONING_PARSER=qwen3
+```
+
+1. **Set environment variables:**
+
+   ```bash
+   export RUNPOD_API_KEY=<your-runpod-api-key>
+   export RUNPOD_MODEL=Qwen/Qwen3-8B
+   export RUNPOD_ENDPOINT=https://api.runpod.ai/v2/<endpoint-id>/openai/v1
+   ```
+
+2. **Build a resources folder that uses the Runpod component:**
+
+   ```bash
+   export DAPR_RESOURCES=$(mktemp -d)
+   cp resources/*.yaml "$DAPR_RESOURCES"
+   cp resources-runpod/llm-provider.yaml "$DAPR_RESOURCES"
+   ```
+
+3. **Wake the endpoint.** An endpoint that has scaled to zero can take several minutes to start, which is longer than a chat request waits. Queue a job, then repeat the second command until it reports `COMPLETED`:
+
+   ```bash
+   JOB=$(curl -s "https://api.runpod.ai/v2/<endpoint-id>/run" \
+     -H "Authorization: Bearer $RUNPOD_API_KEY" -H "Content-Type: application/json" \
+     -d '{"input": {"prompt": "Hello", "sampling_params": {"max_tokens": 1}}}' \
+     | python -c 'import json, sys; print(json.load(sys.stdin)["id"])')
+   curl -s "https://api.runpod.ai/v2/<endpoint-id>/status/$JOB" -H "Authorization: Bearer $RUNPOD_API_KEY"
+   ```
+
+In the commands below, replace `--resources-path resources` with `--resources-path "$DAPR_RESOURCES"`.
+
 ### Alternative: Other Providers
 
 Dapr supports Anthropic, Mistral, and other LLM providers through the Conversation API. Replace the component type and metadata while keeping the component name as `llm-provider`. See the [Dapr Conversation component reference](https://docs.dapr.io/reference/components-reference/supported-conversation/) for the full list of supported providers and their configuration.
