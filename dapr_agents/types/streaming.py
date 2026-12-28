@@ -135,8 +135,9 @@ class AgentStreamChunk(BaseModel):
                                      ``phase == "routing"``.
     - ``SESSION_COMPLETE``         — root-only (``depth == 0``).
                                      ``event_data``: ``{"status":
-                                     "completed"}``. ``complete_message``
-                                     populated iff opted in.
+                                     "completed" | "failed"}``.
+                                     ``complete_message`` populated iff
+                                     opted in.
     - ``USER_INPUT_REQUESTED``     — ``event_data``:
                                      ``{"request_id": str, "question": str,
                                      "target_instance_id": str,

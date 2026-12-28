@@ -15,6 +15,8 @@
 
 from __future__ import annotations
 
+import contextlib
+import json
 import os
 from datetime import timedelta
 from types import SimpleNamespace
@@ -34,10 +36,12 @@ from dapr_agents.agents.durable import DurableAgent
 from dapr_agents.llm import OpenAIChatClient
 from dapr_agents.memory import ConversationDaprStateMemory
 from dapr_agents.storage.daprstores.stateservice import StateStoreService
+from dapr_agents.streaming.keys import MESSAGE_METADATA, STREAM_CONTEXT
 from dapr_agents.streaming.listeners import (
     register_stream_listener,
     _USER_LISTENERS,
 )
+from dapr_agents.types import AgentError
 from dapr_agents.types.message import (
     AssistantMessage,
     FunctionCallChunk,
@@ -525,3 +529,68 @@ class TestCallLLMStreamingRouting:
         assert chunk.metadata["usage"] == usage
         assert chunk.metadata["dapr_conversation_streaming_unsupported"] is True
         assert chunk.metadata["finish_reason"] == "stop"
+
+
+def _run_workflow(agent: DurableAgent, call_llm: Mock) -> None:
+    """Drive ``agent_workflow`` with a scripted LLM and the real finalize activity."""
+
+    def call_activity(name: str, **kwargs: Any) -> Any:
+        activity = name.rsplit(".", 1)[-1]
+        if activity == "call_llm":
+            return call_llm()
+        if activity == "finalize_workflow":
+            payload = json.loads(json.dumps(kwargs["input"]))
+            return agent.finalize_workflow(Mock(), payload)
+        return None
+
+    ctx = Mock(instance_id="root-1")
+    ctx.is_patched.return_value = False  # old path
+    ctx.current_utc_datetime.isoformat.return_value = "2026-01-01T00:00:00"
+    ctx.call_activity.side_effect = call_activity
+    message = {
+        "task": "Hi",
+        MESSAGE_METADATA: {STREAM_CONTEXT: _stream_context()},
+    }
+    workflow = agent.agent_workflow(ctx, message)
+    result = None
+    with contextlib.suppress(StopIteration):
+        while True:
+            result = workflow.send(result)
+
+
+class TestSessionCompleteStatus:
+    """The ``SESSION_COMPLETE`` chunk reports how the run ended."""
+
+    @pytest.fixture(autouse=True)
+    def persisted_entry(self, durable_agent: DurableAgent, monkeypatch) -> None:
+        entry = SimpleNamespace(stream_context=_stream_context())
+        monkeypatch.setattr(durable_agent._infra, "get_state", lambda *a, **k: entry)
+        monkeypatch.setattr(durable_agent, "save_state", lambda *a, **k: None)
+
+    def test_finished_run_reports_completed(
+        self, durable_agent: DurableAgent, registered_capturing_listener
+    ) -> None:
+        reply = {"role": "assistant", "content": "Hello"}
+        _run_workflow(durable_agent, call_llm=Mock(return_value=reply))
+        (chunk,) = registered_capturing_listener[0].chunks
+        assert chunk.type is StreamChunkType.SESSION_COMPLETE
+        assert chunk.event_data == {"status": "completed"}
+
+    def test_failed_run_reports_failed(
+        self, durable_agent: DurableAgent, registered_capturing_listener
+    ) -> None:
+        with pytest.raises(AgentError):
+            _run_workflow(
+                durable_agent, call_llm=Mock(side_effect=RuntimeError("no model"))
+            )
+        (chunk,) = registered_capturing_listener[0].chunks
+        assert chunk.type is StreamChunkType.SESSION_COMPLETE
+        assert chunk.event_data == {"status": "failed"}
+
+    def test_input_from_an_older_version_reports_completed(
+        self, durable_agent: DurableAgent, registered_capturing_listener
+    ) -> None:
+        """An activity scheduled before the upgrade carries no status."""
+        durable_agent.finalize_workflow(Mock(), {"instance_id": "root-1"})
+        (chunk,) = registered_capturing_listener[0].chunks
+        assert chunk.event_data == {"status": "completed"}

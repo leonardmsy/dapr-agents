@@ -1261,27 +1261,28 @@ class DurableAgent(DurableExecutorMixin, AgentBase):
                 retry_policy=self._retry_policy,
             )
 
+        verdict = (
+            DaprWorkflowStatus.COMPLETED
+            if _workflow_exc is None
+            else DaprWorkflowStatus.FAILED
+        )
         yield ctx.call_activity(
             self._activity_name(self.finalize_workflow),
             input={
                 "instance_id": ctx.instance_id,
                 "final_message": final_message,
                 "stream_context": stream_ctx,
+                "status": verdict,
             },
             retry_policy=self._retry_policy,
         )
 
-        if _workflow_exc is not None:
-            verdict = DaprWorkflowStatus.FAILED
-        elif turn == self.execution.max_iterations:
+        if _workflow_exc is None and turn == self.execution.max_iterations:
             ctx.set_custom_status("max_iterations_reached")
             logger.info(
                 "Workflow reached max iterations without final response (instance=%s)",
                 ctx.instance_id,
             )
-            verdict = DaprWorkflowStatus.COMPLETED
-        else:
-            verdict = DaprWorkflowStatus.COMPLETED
         logger.info(
             "Workflow %s finalized for agent %s with verdict=%s",
             ctx.instance_id,
@@ -1953,6 +1954,11 @@ class DurableAgent(DurableExecutorMixin, AgentBase):
                 retry_policy=self._retry_policy,
             )
 
+        verdict = (
+            DaprWorkflowStatus.COMPLETED
+            if _workflow_exc is None
+            else DaprWorkflowStatus.FAILED
+        )
         # Finalize the workflow entry in durable state.
         yield ctx.call_activity(
             self._activity_name(self.finalize_workflow),
@@ -1962,21 +1968,17 @@ class DurableAgent(DurableExecutorMixin, AgentBase):
                 "end_time": ctx.current_utc_datetime.isoformat(),
                 "triggering_workflow_instance_id": trigger_instance_id,
                 "final_message": final_message,
+                "status": verdict,
             },
             retry_policy=self._retry_policy,
         )
 
-        if _workflow_exc is not None:
-            verdict = DaprWorkflowStatus.FAILED
-        elif turn == self.execution.max_iterations:
+        if _workflow_exc is None and turn == self.execution.max_iterations:
             ctx.set_custom_status("max_iterations_reached")
             logger.info(
                 "Workflow reached max iterations without final response (instance=%s)",
                 ctx.instance_id,
             )
-            verdict = DaprWorkflowStatus.COMPLETED
-        else:
-            verdict = DaprWorkflowStatus.COMPLETED
         logger.info(
             "Workflow %s finalized for agent %s with verdict=%s",
             ctx.instance_id,
@@ -5338,7 +5340,8 @@ class DurableAgent(DurableExecutorMixin, AgentBase):
         agent's turn).
 
         Args:
-            payload: ``instance_id``, ``final_message`` and ``stream_context``.
+            payload: ``instance_id``, ``final_message``, ``stream_context`` and
+                ``status`` (absent when an older version scheduled the activity).
         """
         if "stream_context" not in payload:  # scheduled by a run on the old path
             return self._finalize_workflow_legacy(ctx, payload)
@@ -5353,6 +5356,7 @@ class DurableAgent(DurableExecutorMixin, AgentBase):
             stream_ctx=stream_ctx,
             instance_id=instance_id,
             final_message=payload.get("final_message"),
+            status=payload.get("status", DaprWorkflowStatus.COMPLETED.value),
         )
         # Reap cached listeners only from the session root. Sub-agents
         # share cache entries keyed by root_instance_id and must not close
@@ -5396,6 +5400,7 @@ class DurableAgent(DurableExecutorMixin, AgentBase):
                 stream_ctx=stream_ctx,
                 instance_id=instance_id,
                 final_message=final_message,
+                status=payload.get("status", DaprWorkflowStatus.COMPLETED.value),
             )
 
         # Reap cached listeners only from the session root. Sub-agents
@@ -5553,6 +5558,7 @@ class DurableAgent(DurableExecutorMixin, AgentBase):
         stream_ctx: Dict[str, Any],
         instance_id: str,
         final_message: Optional[Dict[str, Any]],
+        status: str,
     ) -> None:
         """Emit a terminal ``SESSION_COMPLETE`` chunk from the root instance."""
 
@@ -5565,7 +5571,7 @@ class DurableAgent(DurableExecutorMixin, AgentBase):
         if emitter is None:
             return
         try:
-            payload: Dict[str, Any] = {"event_data": {"status": "completed"}}
+            payload: Dict[str, Any] = {"event_data": {"status": status}}
             include_complete = bool(stream_ctx.get("include_complete_message", False))
             if include_complete and final_message is not None:
                 payload["complete_message"] = final_message
