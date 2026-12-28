@@ -29,7 +29,6 @@ import logging
 from datetime import timedelta
 from typing import Any, Dict, Generator, List, Optional
 
-from dapr.ext.workflow import TaskFailedError
 from pydantic import BaseModel, Field
 
 from dapr_agents.streaming.keys import USER_INPUT_EVENT_PREFIX
@@ -140,7 +139,7 @@ def _make_ask_user_impl(publish_stream_event: Any):
             answer = yield ctx.wait_for_external_event(
                 event_name, timeout=timedelta(seconds=timeout_seconds)
             )
-        except TaskFailedError as exc:
+        except TimeoutError as exc:
             ctx.set_custom_status("")
             logger.info(
                 "ask_user timed out (instance=%s request=%s): %s",
