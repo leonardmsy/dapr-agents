@@ -71,6 +71,15 @@ class ConversationDaprStateMemory(MemoryBase):
         normalized = self.agent_name.replace(" ", "-").lower()
         return f"{normalized}:_memory_{workflow_instance_id}".lower()
 
+    def use_store(self, store_name: str) -> None:
+        """Read and write messages in ``store_name`` from now on.
+
+        Messages already saved stay in the previous store.
+        """
+        # A copy, so that a write in progress finishes in the store it read from.
+        self.dapr_store = self.dapr_store.model_copy(update={"store_name": store_name})
+        self.store_name = store_name
+
     def add_message(
         self,
         message: Union[Dict[str, Any], BaseMessage],
@@ -97,8 +106,9 @@ class ConversationDaprStateMemory(MemoryBase):
         # TODO: make this nicer in future, but for durability this must all be atomic
         max_attempts = 10
         for attempt in range(1, max_attempts + 1):
+            dapr_store = self.dapr_store
             try:
-                response = self.dapr_store.get_state(
+                response = dapr_store.get_state(
                     key,
                     state_metadata={"contentType": "application/json"},
                 )
@@ -112,7 +122,7 @@ class ConversationDaprStateMemory(MemoryBase):
 
                 existing.append(message)
                 # Save with etag - will fail if someone else modified it
-                self.dapr_store.save_state(
+                dapr_store.save_state(
                     key,
                     json.dumps(existing),
                     state_metadata={"contentType": "application/json"},

@@ -22,8 +22,11 @@ from dapr_agents.agents.configs import (
     AgentMetadata,
     AgentMetadataSchema,
     LLMMetadata,
+    MemoryMetadata,
+    MemoryStoreMetadata,
     RuntimeSubscriptionConfig,
 )
+from dapr_agents.memory import ConversationDaprStateMemory
 from dapr_agents.observability.instrumentor import DaprAgentsInstrumentor
 from .mocks.llm_client import MockLLMClient
 
@@ -86,6 +89,24 @@ class TestApplyConfigUpdate:
         original = basic_agent.llm.provider
         basic_agent._apply_config_update("llm_provider", "azure")
         assert basic_agent.llm.provider == original
+
+    def test_update_agent_memory_switches_store(self, basic_agent):
+        basic_agent.memory = ConversationDaprStateMemory(store_name="old-store")
+        basic_agent._apply_config_update("agent_memory", "new-store")
+        assert basic_agent.memory.store_name == "new-store"
+        assert basic_agent.memory.dapr_store.store_name == "new-store"
+
+    @pytest.mark.parametrize("blank_name", [None, "", "  "])
+    def test_blank_agent_memory_keeps_current_store(self, basic_agent, blank_name):
+        basic_agent.memory = ConversationDaprStateMemory(store_name="old-store")
+        basic_agent._apply_config_update("agent_memory", blank_name)
+        assert basic_agent.memory.store_name == "old-store"
+        assert basic_agent.memory.dapr_store.store_name == "old-store"
+
+    def test_update_agent_memory_of_custom_memory(self, basic_agent):
+        basic_agent.memory = Mock(spec=["store_name"], store_name="old-store")
+        basic_agent._apply_config_update("agent_memory", "new-store")
+        assert basic_agent.memory.store_name == "new-store"
 
     def test_unrecognized_key_returns_early(self, basic_agent):
         with patch.object(basic_agent, "register_agentic_system") as mock_reg:
@@ -222,6 +243,18 @@ class TestApplyConfigUpdateReregistration:
         with patch.object(agent_with_registry, "register_agentic_system"):
             agent_with_registry._apply_config_update("llm_model", "gpt-3.5-turbo")
             assert agent_with_registry.agent_metadata.llm.model == "gpt-3.5-turbo"
+
+    def test_syncs_memory_store_metadata(self, agent_with_registry):
+        agent_with_registry.memory = ConversationDaprStateMemory(store_name="old-store")
+        agent_with_registry.agent_metadata.memory = MemoryMetadata(
+            long_term=MemoryStoreMetadata(
+                type="ConversationDaprStateMemory", resource_name="old-store"
+            )
+        )
+        with patch.object(agent_with_registry, "register_agentic_system"):
+            agent_with_registry._apply_config_update("agent_memory", "new-store")
+        long_term = agent_with_registry.agent_metadata.memory.long_term
+        assert long_term.resource_name == "new-store"
 
     def test_syncs_profile_metadata(self, agent_with_registry):
         with patch.object(agent_with_registry, "register_agentic_system"):

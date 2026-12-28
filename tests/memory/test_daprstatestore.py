@@ -119,3 +119,46 @@ def test_get_messages_with_limit_zero_returns_empty():
     messages = memory.get_messages("wf-1", limit=0)
 
     assert messages == []
+
+
+def _make_memory_with_client(store_name: str):
+    """Build a memory on a real ``DaprStateStore`` whose Dapr client is a mock."""
+    client = MagicMock()
+    client.__enter__.return_value = client
+    client.get_state.return_value = MagicMock(data=None, etag=None)
+    memory = ConversationDaprStateMemory(
+        store_name=store_name, client_factory=lambda: client
+    )
+    return memory, client
+
+
+def _stores_used(operation: MagicMock) -> list:
+    return [call.kwargs["store_name"] for call in operation.call_args_list]
+
+
+def test_use_store_moves_reads_writes_and_resets():
+    """Every operation after the switch goes to the new store."""
+    memory, client = _make_memory_with_client("old-store")
+
+    memory.use_store("new-store")
+    memory.add_message({"role": "user", "content": "hello"}, "wf-1")
+    memory.reset_memory("wf-1")
+
+    assert memory.store_name == "new-store"
+    assert _stores_used(client.get_state) == ["new-store"]
+    assert _stores_used(client.save_state) == ["new-store"]
+    assert _stores_used(client.delete_state) == ["new-store"]
+
+
+def test_use_store_during_write_does_not_overwrite_new_store():
+    """A write that read the old store must not save that history to the new one."""
+    memory, client = _make_memory_with_client("old-store")
+
+    def switch_store_after_read(**kwargs):
+        memory.use_store("new-store")
+        return MagicMock(data=None, etag=None)
+
+    client.get_state.side_effect = switch_store_after_read
+    memory.add_message({"role": "user", "content": "hello"}, "wf-1")
+
+    assert _stores_used(client.save_state) == ["old-store"]
