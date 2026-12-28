@@ -586,13 +586,15 @@ class StructureHandler:
 
         OpenAI doesn't allow the `default` keyword. Without the text, a model that must
         give every property invents a value when the input doesn't mention it.
+        "If you cannot tell" also suits fields that the model has to judge. Told to use
+        the default "if the input does not say", models didn't judge them.
         Pydantic doesn't export a `default_factory`, so those defaults aren't stated.
         """
         schema = dict(schema)
         default = schema.pop("default", None)
         if default is not None:
             default_json = json.dumps(default, ensure_ascii=False, default=str)
-            note = f"Use {default_json} if the input does not say."
+            note = f"Use {default_json} if you cannot tell."
             description = schema.get("description")
             schema["description"] = f"{description}\n{note}" if description else note
         return schema

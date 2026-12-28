@@ -85,7 +85,7 @@ def test_every_property_is_required_and_has_no_default():
 def test_default_is_stated_in_the_description(field, default):
     assert (
         _strict_properties(Flight)[field]["description"]
-        == f"Use {default} if the input does not say."
+        == f"Use {default} if you cannot tell."
     )
 
 
@@ -95,7 +95,7 @@ def test_default_text_follows_the_description():
 
     assert (
         _strict_properties(Order)["city"]["description"]
-        == 'Where to deliver\nUse "Zürich" if the input does not say.'
+        == 'Where to deliver\nUse "Zürich" if you cannot tell.'
     )
 
 
@@ -109,10 +109,8 @@ def test_default_that_is_not_a_scalar_is_stated_as_json():
 
     properties = _strict_properties(Order)
 
-    assert properties["extras"]["description"] == "Use [] if the input does not say."
-    assert (
-        properties["seat"]["description"] == 'Use {"row": 7} if the input does not say.'
-    )
+    assert properties["extras"]["description"] == "Use [] if you cannot tell."
+    assert properties["seat"]["description"] == 'Use {"row": 7} if you cannot tell.'
 
 
 def test_field_that_defaults_to_null_gets_no_default_text():
