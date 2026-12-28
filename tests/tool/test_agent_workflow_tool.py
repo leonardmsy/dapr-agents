@@ -313,12 +313,19 @@ class TestAcceptLlmArguments:
         sent = {"task": "t", reserved: "x"}
         assert tool.accept_llm_arguments(sent) == {"task": "t"}
 
-    def test_kwargs_do_not_take_an_argument_bound_by_partial(self):
+    @pytest.mark.parametrize("nesting", ["partial", "partial of it", "wrapper"])
+    def test_kwargs_do_not_take_an_argument_bound_by_partial(self, nesting):
         def route(ctx, task, **options):
             return None
 
         bound = functools.partial(route, workflow="Safe")
-        tool = self._tool(functools.update_wrapper(bound, route))
+        func = functools.update_wrapper(bound, route)
+        if nesting == "partial of it":
+            outer = functools.partial(func, region="eu")
+            func = functools.update_wrapper(outer, func)
+        elif nesting == "wrapper":
+            func = functools.wraps(bound)(lambda *args, **kw: bound(*args, **kw))
+        tool = self._tool(func)
         sent = {"task": "t", "workflow": "Other"}
         assert tool.accept_llm_arguments(sent) == {"task": "t"}
 

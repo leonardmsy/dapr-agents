@@ -13,6 +13,7 @@
 
 import copy
 import logging
+from functools import partial
 from inspect import Parameter, signature
 from typing import Any, Callable, Dict, Optional, Set, Type
 
@@ -30,6 +31,18 @@ def _declared_names(args_model: Type[BaseModel]) -> Set[str]:
     """The field names and aliases of ``args_model``."""
     fields = args_model.model_fields
     return set(fields) | {f.alias for f in fields.values() if f.alias}
+
+
+def _bound_names(func: Any) -> Set[str]:
+    """The arguments bound by ``functools.partial`` anywhere under ``func``."""
+    names: Set[str] = set()
+    while func is not None:
+        if isinstance(func, partial):
+            names.update(func.keywords)
+            func = func.func
+        else:
+            func = getattr(func, "__wrapped__", None)
+    return names
 
 
 class WorkflowContextInjectedTool(AgentTool):
@@ -98,7 +111,7 @@ class WorkflowContextInjectedTool(AgentTool):
         if self.args_model is not None and name in _declared_names(self.args_model):
             return True
         func = self.func or self._run
-        if name in getattr(func, "keywords", {}):  # bound by functools.partial
+        if name in _bound_names(func):
             return False
         parameters = signature(func).parameters
         takes_kwargs = any(p.kind is Parameter.VAR_KEYWORD for p in parameters.values())

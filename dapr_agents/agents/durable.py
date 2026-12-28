@@ -798,19 +798,10 @@ class DurableAgent(DurableExecutorMixin, AgentBase):
                                 tool_obj_check = self.tool_executor.get_tool(
                                     fn_name_check
                                 )
-                                raw_args_check = tc["function"].get("arguments", "")
-                                try:
-                                    hook_payload = (
-                                        json.loads(raw_args_check)
-                                        if raw_args_check
-                                        else {}
-                                    )
-                                except json.JSONDecodeError:
-                                    hook_payload = {}
                                 hook_ctx = ToolHookContext(
                                     step_name=fn_name_check,
                                     source=getattr(tool_obj_check, "source", "local"),
-                                    payload=hook_payload,
+                                    payload=self._tool_arguments_for_review(tc),
                                     tool_call_id=tc["id"],
                                 )
                                 decision = None
@@ -1441,19 +1432,10 @@ class DurableAgent(DurableExecutorMixin, AgentBase):
                                 tool_obj_check = self.tool_executor.get_tool(
                                     fn_name_check
                                 )
-                                raw_args_check = tc["function"].get("arguments", "")
-                                try:
-                                    hook_payload = (
-                                        json.loads(raw_args_check)
-                                        if raw_args_check
-                                        else {}
-                                    )
-                                except json.JSONDecodeError:
-                                    hook_payload = {}
                                 hook_ctx = ToolHookContext(
                                     step_name=fn_name_check,
                                     source=getattr(tool_obj_check, "source", "local"),
-                                    payload=hook_payload,
+                                    payload=self._tool_arguments_for_review(tc),
                                     tool_call_id=tc["id"],
                                 )
                                 decision = None
@@ -1995,6 +1977,21 @@ class DurableAgent(DurableExecutorMixin, AgentBase):
         return final_message
 
     @staticmethod
+    def _tool_arguments_for_review(tool_call: Dict[str, Any]) -> Dict[str, Any]:
+        """
+        Decode the arguments of a tool call for hooks and approvers.
+
+        Arguments that aren't a JSON object are shown as empty. Such a call never
+        reaches the tool, because decoding them for the tool fails.
+        """
+        raw_args = tool_call.get("function", {}).get("arguments", "")
+        try:
+            arguments = json.loads(raw_args) if raw_args else {}
+        except json.JSONDecodeError:
+            return {}
+        return arguments if isinstance(arguments, dict) else {}
+
+    @staticmethod
     def _workflow_tool_arguments(
         tool_obj: WorkflowContextInjectedTool, tool_call: Dict[str, Any]
     ) -> Dict[str, Any]:
@@ -2004,8 +2001,9 @@ class DurableAgent(DurableExecutorMixin, AgentBase):
         Only arguments the LLM may set are kept, also when a ``before_tool_call``
         hook replaced them with ``Mutate``.
 
-        Upgrade note: this is not behind a patch, because that would let the LLM
-        keep redirecting calls in runs in flight. Such a run can fail with a
+        Upgrade note: this is not behind a patch. One patch would let the LLM keep
+        redirecting calls in runs in flight, and one per turn would add an event to
+        the history of every run on each turn. A run in flight can fail with a
         non-determinism error if an undeclared argument already changed one of
         its calls, or if it is still finishing after arguments that failed it.
         Drain or restart those runs before upgrading.
@@ -2171,12 +2169,6 @@ class DurableAgent(DurableExecutorMixin, AgentBase):
             uuid.uuid5(uuid.NAMESPACE_DNS, f"{instance_id}:{tool_call_id}")
         )
 
-        raw_args = tool_call.get("function", {}).get("arguments", "")
-        try:
-            tool_args = json.loads(raw_args) if raw_args else {}
-        except json.JSONDecodeError:
-            tool_args = {}
-
         if source is None:
             tool_obj = self.tool_executor.get_tool(fn_name)
             source = getattr(tool_obj, "source", "local")
@@ -2187,7 +2179,7 @@ class DurableAgent(DurableExecutorMixin, AgentBase):
             step_kind="tool",
             source=source,
             tool_call_id=tool_call_id,
-            tool_arguments=tool_args,
+            tool_arguments=self._tool_arguments_for_review(tool_call),
             timeout_seconds=timeout_seconds,
             instructions=decision.instructions,
         )

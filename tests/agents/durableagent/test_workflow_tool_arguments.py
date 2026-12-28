@@ -20,13 +20,14 @@ both workflow bodies and both dispatch modes.
 """
 
 import json
-from typing import Any, Dict, List
+from typing import Any, Dict, Generator, List, Tuple
 from unittest.mock import MagicMock, Mock, patch
 
 import pytest
 
 from dapr_agents.agents.configs import AgentExecutionConfig, AgentStateConfig
 from dapr_agents.agents.durable import DurableAgent
+from dapr_agents.hooks import Hooks, RequireApproval, ToolHookContext
 from dapr_agents.llm import OpenAIChatClient
 from dapr_agents.storage.daprstores.stateservice import StateStoreService
 from dapr_agents.tool.workflow import agent_to_tool
@@ -91,15 +92,22 @@ def _helper_calls(*arguments: str) -> Dict[str, Any]:
     }
 
 
-def _tool_replies(
+def _start_tool_calls(
     agent: DurableAgent, ctx: MagicMock, *arguments: str
-) -> List[Dict[str, Any]]:
-    """Run one turn that calls ``Helper`` and return what the LLM gets back."""
+) -> Tuple[Generator, Any]:
+    """Run until the LLM has called ``Helper``; return the workflow and its next step."""
     workflow = agent.agent_workflow(ctx, {"task": "go"})
     step = next(workflow)
     while not (isinstance(step, tuple) and step[0].endswith("call_llm")):
         step = workflow.send(None)
-    step = workflow.send(_helper_calls(*arguments))
+    return workflow, workflow.send(_helper_calls(*arguments))
+
+
+def _tool_replies(
+    agent: DurableAgent, ctx: MagicMock, *arguments: str
+) -> List[Dict[str, Any]]:
+    """Run one turn that calls ``Helper`` and return what the LLM gets back."""
+    workflow, step = _start_tool_calls(agent, ctx, *arguments)
     while not isinstance(step, tuple):
         step = workflow.send(
             [CHILD_RESULT] * len(step) if isinstance(step, list) else CHILD_RESULT
@@ -146,3 +154,18 @@ def test_bad_arguments_go_back_to_the_llm(agent, ctx, arguments, reason):
     assert reason in replies[0]["content"]
     assert replies[1]["content"] == CHILD_RESULT
     ctx.call_child_workflow.assert_called_once()
+
+
+@pytest.mark.parametrize("arguments", ['["t"]', "null"], ids=["list", "null"])
+def test_hooks_and_approvers_see_other_json_as_no_arguments(agent, ctx, arguments):
+    def ask_a_person(call: ToolHookContext) -> RequireApproval:
+        return RequireApproval(instructions=f"task: {call.payload.get('task')}")
+
+    agent._hooks = Hooks(before_tool_call=[ask_a_person])
+
+    workflow, (activity, request) = _start_tool_calls(agent, ctx, arguments)
+    workflow.close()
+
+    assert activity.endswith("publish_approval_request")
+    assert request["event"]["tool_arguments"] == {}
+    assert request["event"]["instructions"] == "task: None"
