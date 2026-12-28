@@ -45,6 +45,7 @@ from dapr_agents.types import (
     AssistantMessage,
     LLMChatCandidate,
     LLMChatResponse,
+    MessageContent,
 )
 from dapr_agents.types.message import FunctionCall, ToolCall
 from tests.agents.durableagent.test_durable_executor import (  # noqa: F401
@@ -309,15 +310,32 @@ class TestAgentRun:
             assert reply["role"] == "tool"
             assert reply["tool_call_id"] == f"c{i}"
             assert reply["content"] == "5"
-        # The LLM still sees the whole conversation, built from the cache,
-        # with each earlier message's name, as when it came from a stored record.
+        # The LLM still sees the whole conversation, built from the cache.
         last_prompt = [m for m in llm.prompts[-1] if m["role"] != "system"]
         assert [m["role"] for m in last_prompt] == ["user"] + ["assistant", "tool"] * 4
-        assert {m["name"] for m in last_prompt if m["role"] == "assistant"} == {
-            "HistoryAgent"
-        }
+        assert all("name" not in m for m in last_prompt if m["role"] == "assistant")
         assert {m["name"] for m in last_prompt if m["role"] == "tool"} == {ADD.name}
         assert all("id" not in m for m in last_prompt)
+
+    def test_only_the_agents_own_name_is_left_out_of_the_prompt(self):
+        agent = _agent(_ScriptedLLM([]))
+        agent.name = "History Agent"
+
+        prompt = agent._without_own_name(
+            [
+                {"role": "user", "content": "Hi", "name": "HistoryAgent"},
+                {"role": "assistant", "content": "a", "name": "HistoryAgent"},
+                {"role": "assistant", "content": "b", "name": "History Agent"},
+                {"role": "assistant", "content": "c", "name": "Writer"},
+            ]
+        )
+
+        assert [m.get("name") for m in prompt] == ["HistoryAgent", None, None, "Writer"]
+
+    def test_messages_from_a_custom_template_that_are_not_dicts_are_kept(self):
+        message = MessageContent(role="assistant", content="a", name="HistoryAgent")
+
+        assert _agent(_ScriptedLLM([]))._without_own_name([message]) == [message]
 
     def test_cold_worker_rebuilds_the_same_prompt_from_history(self):
         llm = _ScriptedLLM(

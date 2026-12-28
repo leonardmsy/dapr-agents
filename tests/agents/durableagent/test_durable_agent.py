@@ -2504,6 +2504,23 @@ hello
         assert "tool_choice" in kwargs
         assert "response_format" not in kwargs
 
+    def test_own_name_is_left_out_for_a_run_on_the_old_path(self, agent_with_tool):
+        messages = [
+            {"role": "user", "content": "hi"},
+            {"role": "assistant", "content": "hello", "name": "ShapeAgent"},
+        ]
+        self._stub_call_llm_helpers(agent_with_tool, messages)
+
+        agent_with_tool.call_llm(
+            self._ctx(),
+            payload={"instance_id": "wf-shape-1", "task": None, "source": "direct"},
+        )
+
+        assert agent_with_tool.llm.generate.call_args.kwargs["messages"] == [
+            {"role": "user", "content": "hi"},
+            {"role": "assistant", "content": "hello"},
+        ]
+
     def test_response_format_without_prior_tool_calls_omits_tools(
         self, agent_with_tool
     ):
