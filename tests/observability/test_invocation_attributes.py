@@ -133,7 +133,7 @@ def _agent_spans(exporter: InMemorySpanExporter) -> List[ReadableSpan]:
 
 
 def _run(wrapper: WorkflowRunWrapper, runner: _Runner) -> None:
-    wrapper(_Runner.run_workflow, runner, (_Agent().workflow, {"task": "hi"}), {})
+    wrapper(runner.run_workflow, runner, (_Agent().workflow, {"task": "hi"}), {})
 
 
 @pytest.fixture(autouse=True)
@@ -229,9 +229,10 @@ class TestWorkflowSpans:
     def test_monitor_span_sets_description_and_root(
         self, tracer: Any, exporter: InMemorySpanExporter
     ) -> None:
+        runner = _Runner()
         WorkflowMonitorWrapper(tracer)(
-            _Runner.run_and_monitor_workflow_sync,
-            _Runner(),
+            runner.run_and_monitor_workflow_sync,
+            runner,
             (_Agent().workflow, {"task": "hi"}),
             {},
         )
@@ -247,7 +248,7 @@ class TestAsyncConversationTiming:
         wrapper = WorkflowMonitorWrapper(tracer)
         runner = _Runner()
         return lambda: wrapper(
-            _Runner.run_workflow_async,
+            runner.run_workflow_async,
             runner,
             (_Agent().workflow, {"task": "hi"}),
             {},
@@ -397,7 +398,7 @@ class TestAsyncRootTiming:
         wrapper = WorkflowMonitorWrapper(tracer)
         runner = _Runner()
         return lambda: wrapper(
-            _Runner.run_workflow_async,
+            runner.run_workflow_async,
             runner,
             (_Agent().workflow, {"task": "hi"}),
             {},

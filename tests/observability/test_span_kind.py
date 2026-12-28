@@ -92,7 +92,7 @@ def test_workflow_run_invoke_agent_span_is_internal(
     monkeypatch.setattr(wrapper, "_store_context", lambda instance_id: None)
     runner = _Runner()
 
-    wrapper(_Runner.run_workflow, runner, ("wf", {"task": "hi"}), {})
+    wrapper(runner.run_workflow, runner, ("wf", {"task": "hi"}), {})
 
     for span in _invoke_agent_spans(exporter):
         assert span.kind is SpanKind.INTERNAL
@@ -104,7 +104,7 @@ def test_workflow_monitor_invoke_agent_span_is_internal(
     wrapper = WorkflowMonitorWrapper(tracer)
     runner = _Runner()
 
-    wrapper(_Runner.run_and_monitor_workflow_sync, runner, ("wf", {"task": "hi"}), {})
+    wrapper(runner.run_and_monitor_workflow_sync, runner, ("wf", {"task": "hi"}), {})
 
     for span in _invoke_agent_spans(exporter):
         assert span.kind is SpanKind.INTERNAL
