@@ -32,6 +32,7 @@ from typing import (
     Union,
 )
 
+from dapr.ext.workflow import WorkflowState, WorkflowStatus
 from fastapi import Body, FastAPI, HTTPException, Request
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
@@ -68,6 +69,10 @@ from dapr_agents.workflow.utils.registration import (
 from dapr_agents.workflow.utils.subscription import TTLDedupeBackend
 
 logger = logging.getLogger(__name__)
+
+_FINISHED_STATUSES = frozenset(
+    {WorkflowStatus.COMPLETED, WorkflowStatus.FAILED, WorkflowStatus.TERMINATED}
+)
 
 # Agent names we've already warned about the unsafe in_process streaming default
 # — warn once per agent (not per session) to avoid log spam.
@@ -1069,6 +1074,7 @@ class AgentRunner(WorkflowRunner):
                 }
 
             async def _terminate_workflow(instance_id: str) -> dict[str, str]:
+                await self._require_unfinished_workflow(instance_id)
                 await asyncio.to_thread(
                     self._wf_client.terminate_workflow,
                     instance_id,
@@ -1082,6 +1088,15 @@ class AgentRunner(WorkflowRunner):
                 return {"instance_id": instance_id, "status": "terminated"}
 
             async def _purge_workflow(instance_id: str) -> dict[str, str]:
+                state = await self._require_workflow_state(instance_id)
+                if state.runtime_status not in _FINISHED_STATUSES:
+                    raise HTTPException(
+                        status_code=409,
+                        detail=(
+                            f"Workflow is {state.runtime_status.name} and can't be "
+                            "purged until it finishes."
+                        ),
+                    )
                 self._wf_client.purge_workflow(
                     instance_id=instance_id,
                 )
@@ -1190,6 +1205,7 @@ class AgentRunner(WorkflowRunner):
                             f"{ASK_USER_ANSWER_MAX_LEN} characters"
                         ),
                     )
+                await self._require_unfinished_workflow(target_instance_id)
                 await asyncio.to_thread(
                     self._wf_client.raise_workflow_event,
                     instance_id=target_instance_id,
@@ -1251,15 +1267,9 @@ class AgentRunner(WorkflowRunner):
         self._default_http_paths.add(status_path)
 
         async def _get_status(instance_id: str) -> dict:
-            state = await asyncio.to_thread(
-                self._wf_client.get_workflow_state,
-                instance_id,
-                fetch_payloads=fetch_status_payloads,
+            state = await self._require_workflow_state(
+                instance_id, fetch_payloads=fetch_status_payloads
             )
-            if state is None:
-                raise HTTPException(
-                    status_code=404, detail="Workflow instance not found."
-                )
 
             payload = state.to_json()
             payload["runtime_status"] = getattr(
@@ -1301,15 +1311,9 @@ class AgentRunner(WorkflowRunner):
             ) -> StreamingResponse:
                 # Payloads carry the custom status, where ask_user records the
                 # outstanding prompts of runs on the history-derived conversation.
-                state = await asyncio.to_thread(
-                    self._wf_client.get_workflow_state,
-                    instance_id,
-                    fetch_payloads=True,
+                state = await self._require_workflow_state(
+                    instance_id, fetch_payloads=True
                 )
-                if state is None:
-                    raise HTTPException(
-                        status_code=404, detail="Workflow instance not found."
-                    )
 
                 # Reject terminal workflows early. Without this check,
                 # ``astart`` succeeds (the pub/sub topic exists) but no
@@ -1428,6 +1432,36 @@ class AgentRunner(WorkflowRunner):
                 tags=["workflow"],
             )
             logger.info("Mounted reconnect stream endpoint at %s", reconnect_path)
+
+    async def _require_workflow_state(
+        self, instance_id: str, *, fetch_payloads: bool = False
+    ) -> WorkflowState:
+        """Return the workflow's state, or answer the HTTP request with 404.
+
+        The sidecar reports a missing workflow to the other operations as an
+        UNKNOWN gRPC error, so only looking it up tells it apart from a failure.
+        """
+        state = await asyncio.to_thread(
+            self._wf_client.get_workflow_state,
+            instance_id,
+            fetch_payloads=fetch_payloads,
+        )
+        if state is None:
+            raise HTTPException(status_code=404, detail="Workflow instance not found.")
+        return state
+
+    async def _require_unfinished_workflow(self, instance_id: str) -> None:
+        """Answer the HTTP request with 404 or 409 unless the workflow can still act.
+
+        The sidecar accepts an event or a termination for a finished agent run, but
+        that stalls the run, which can then no longer be purged.
+        """
+        state = await self._require_workflow_state(instance_id)
+        if state.runtime_status in _FINISHED_STATUSES:
+            raise HTTPException(
+                status_code=409,
+                detail=f"Workflow has already finished: {state.runtime_status.name}.",
+            )
 
     def _mount_hitl_routes(
         self,
