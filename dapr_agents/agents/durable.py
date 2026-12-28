@@ -67,7 +67,10 @@ from dapr_agents.agents.orchestrators.llm.utils import (
 )
 
 from dapr_agents.agents.base import AgentBase
-from dapr_agents.agents.constants import AGENT_DEFAULT_TOOL_CHOICE
+from dapr_agents.agents.constants import (
+    AGENT_DEFAULT_TOOL_CHOICE,
+    FINAL_ANSWER_PROMPT,
+)
 from dapr_agents.agents.configs import (
     AgentMCPConfig,
     BuiltinTool,
@@ -118,6 +121,7 @@ from dapr_agents.types import (
     LLMChatResponse,
     MessageContent,
     UserMessage,
+    ToolChoice,
     ToolMessage,
     AssistantMessage,
     WorkflowRunStart,
@@ -772,6 +776,10 @@ class DurableAgent(DurableExecutorMixin, AgentBase):
                             "source": source,
                             "turn": turn,
                             "stream_context": stream_ctx,
+                            "final_answer_only": (
+                                turn == self.execution.max_iterations
+                                and self.execution.final_answer_at_max_iterations
+                            ),
                         },
                     )
                     tool_calls = assistant_response.get("tool_calls") or []
@@ -3731,7 +3739,12 @@ class DurableAgent(DurableExecutorMixin, AgentBase):
 
         if tools and not fresh_structured_turn:
             generate_kwargs["tools"] = tools
-            if self.execution.tool_choice is not None:
+            if payload.get("final_answer_only"):
+                # The tools stay in the request: some providers reject a
+                # conversation with tool calls when no tools are defined.
+                generate_kwargs["tool_choice"] = ToolChoice.NONE
+                messages.append({"role": "user", "content": FINAL_ANSWER_PROMPT})
+            elif self.execution.tool_choice is not None:
                 generate_kwargs["tool_choice"] = self.execution.tool_choice
 
         # Resolve streaming context: if the session opted in, we emit chunks

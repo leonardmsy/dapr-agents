@@ -615,6 +615,11 @@ class AgentExecutionConfig:
 
     Attributes:
         max_iterations: Cap on LLM/tool iterations per turn.
+        final_answer_at_max_iterations: When True, the last iteration asks the
+            model for a final answer instead of more tool calls, so that a run
+            that reaches ``max_iterations`` returns what it has found. That
+            leaves ``max_iterations - 1`` iterations for tools. Has no effect on
+            orchestrators, on agents with an ``executor``, or without tools.
         max_approval_rounds: Cap on human-approval rounds in one executor
             run (see ``AgentExecutorBase.supports_tool_approval``). ``None``
             uses ``max_iterations``.
@@ -656,7 +661,6 @@ class AgentExecutionConfig:
             match a member of ``BuiltinTool``. Defaults to an empty list.
     """
 
-    # TODO: add a forceFinalAnswer field in case max_iterations is near/reached. Or do we have a conclusion baked in by default? Do we want this to derive a conclusion by default?
     # TODO: add stop_at_tokens
     max_iterations: Optional[int] = AGENT_DEFAULT_MAX_ITERATIONS
     tool_choice: Optional[str] = AGENT_DEFAULT_TOOL_CHOICE
@@ -680,6 +684,7 @@ class AgentExecutionConfig:
     # only when both are true and the agent is not an orchestrator. Names are
     # validated against ``BuiltinTool`` in ``__post_init__``.
     builtin_tools: Optional[List[str]] = field(default_factory=list)
+    final_answer_at_max_iterations: Optional[bool] = False
 
     def __init__(
         self,
@@ -693,6 +698,7 @@ class AgentExecutionConfig:
         streaming: Optional[bool] | _Unset = _UNSET,
         stream_listener: Optional[Dict[str, Any]] | _Unset = _UNSET,
         builtin_tools: Optional[List[str]] | _Unset = _UNSET,
+        final_answer_at_max_iterations: Optional[bool] | _Unset = _UNSET,
     ) -> None:
         """Initialize execution fields with public defaults.
 
@@ -716,6 +722,9 @@ class AgentExecutionConfig:
         self.streaming = _resolve_unset(streaming, False)
         self.stream_listener = _resolve_unset(stream_listener, None)
         self.builtin_tools = _resolve_unset(builtin_tools, [])
+        self.final_answer_at_max_iterations = _resolve_unset(
+            final_answer_at_max_iterations, False
+        )
 
         provided_values = locals()
         self._explicitly_set_fields = frozenset(
@@ -902,6 +911,11 @@ class AgentExecutionConfig:
                 setter=lambda obj, v: setattr(obj, "builtin_tools", v),
                 getter=lambda: instantiated_config.builtin_tools,
             ),
+            "final_answer_at_max_iterations": config_utils.ConfigFieldDescriptor(
+                target_type=bool,
+                setter=lambda obj, v: setattr(obj, "final_answer_at_max_iterations", v),
+                getter=lambda: instantiated_config.final_answer_at_max_iterations,
+            ),
         }
 
         # Copy first so apply_config_map doesn't mutate the caller's config.
@@ -1022,6 +1036,7 @@ class AgentExecutionConfig:
             streaming=None,
             stream_listener=None,
             builtin_tools=None,
+            final_answer_at_max_iterations=None,
         )
 
     @classmethod
@@ -1037,6 +1052,7 @@ class AgentExecutionConfig:
             streaming=False,
             stream_listener=None,
             builtin_tools=[],
+            final_answer_at_max_iterations=False,
         )
 
 
