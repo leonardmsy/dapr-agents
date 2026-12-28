@@ -71,6 +71,10 @@ class TestParseBoolEnv:
 class TestDaprHTTPClient:
     """Test suite for DaprHTTPClient class."""
 
+    @pytest.fixture(autouse=True)
+    def default_sidecar_port(self, monkeypatch):
+        monkeypatch.delenv("DAPR_HTTP_PORT", raising=False)
+
     @patch.dict(os.environ, {"DAPR_AGENTS_OTEL_ENABLED": "false"}, clear=False)
     def test_client_initialization_defaults(self):
         """Test that client initializes with default values."""
@@ -131,6 +135,20 @@ class TestDaprHTTPClient:
         """Test that _base_url private attribute is set correctly."""
         client = DaprHTTPClient()
         assert client._base_url == "http://localhost:3500/v1.0/invoke"
+
+    @patch.dict(
+        os.environ,
+        {"DAPR_AGENTS_OTEL_ENABLED": "false", "DAPR_HTTP_PORT": "3501"},
+        clear=False,
+    )
+    def test_request_goes_to_the_port_that_dapr_set(self):
+        """The sidecar's HTTP port comes from DAPR_HTTP_PORT."""
+        client = DaprHTTPClient(dapr_app_id="my-app")
+        with patch("dapr_agents.tool.http.client.requests.get") as get:
+            get.return_value = Mock(ok=True, status_code=200, text="pong")
+            client.do_http_request({}, path="ping")
+        url = get.call_args.kwargs["url"]
+        assert url == "http://localhost:3501/v1.0/invoke/my-app/method/ping"
 
     @patch.dict(os.environ, {"DAPR_AGENTS_OTEL_ENABLED": "false"}, clear=False)
     def test_empty_headers_default(self):

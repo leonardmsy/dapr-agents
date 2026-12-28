@@ -16,6 +16,7 @@ from typing import Dict, Optional, Any, Union
 import logging
 import requests
 
+from dapr.conf import settings
 from pydantic import BaseModel, Field, PrivateAttr
 from dapr_agents.tool.headers import get_tool_call_headers, merge_headers
 from dapr_agents.types import ToolError
@@ -87,7 +88,11 @@ class DaprHTTPClient(BaseModel):
         description="Default headers to include in all requests.",
     )
 
-    _base_url: str = PrivateAttr(default="http://localhost:3500/v1.0/invoke")
+    _base_url: str = PrivateAttr(
+        default_factory=lambda: (
+            f"http://localhost:{settings.DAPR_HTTP_PORT}/v1.0/invoke"
+        )
+    )
 
     def model_post_init(self, __context: Any) -> None:
         """Initialize the client after the model is created."""
