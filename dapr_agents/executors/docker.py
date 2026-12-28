@@ -20,7 +20,6 @@ from pydantic import Field
 import tempfile
 import logging
 import asyncio
-import shutil
 import uuid
 import ast
 import os
@@ -70,7 +69,11 @@ class DockerCodeExecutor(CodeExecutorBase):
     )
     auto_cleanup: bool = Field(
         default=False,
-        description="Automatically clean up the workspace after execution.",
+        description=(
+            "With 'rw' access, run each call in a new directory inside the workspace "
+            "and delete that directory afterwards. Snippets reach the other workspace "
+            "files as /workspace/<name>."
+        ),
     )
     volume_access_mode: Literal["ro", "rw"] = Field(
         default="ro", description="Access mode for the workspace volume."
@@ -189,8 +192,12 @@ class DockerCodeExecutor(CodeExecutorBase):
 
         self.validate_snippets(request.snippets)
         results = []
+        run_directory: Optional[str] = None
 
         try:
+            if self.auto_cleanup and self.volume_access_mode == "rw":
+                run_directory = await self._create_run_directory()
+
             for snippet in request.snippets:
                 if snippet.language == "python":
                     required_packages = self._extract_imports(snippet.code)
@@ -205,7 +212,9 @@ class DockerCodeExecutor(CodeExecutorBase):
                     cmd = (
                         f"timeout {self.execution_timeout} {interpreter} {script_path}"
                     )
-                    exec_result = await asyncio.to_thread(self.container.exec_run, cmd)
+                    exec_result = await asyncio.to_thread(
+                        self.container.exec_run, cmd, workdir=run_directory
+                    )
 
                 exit_code = exec_result.exit_code
                 output = exec_result.output
@@ -223,18 +232,50 @@ class DockerCodeExecutor(CodeExecutorBase):
             results.append(ExecutionResult(status="error", output=str(e), exit_code=1))
 
         finally:
-            if self.auto_cleanup:
-                if os.path.exists(self.resolved_host_workspace):
-                    shutil.rmtree(self.resolved_host_workspace, ignore_errors=True)
-                    logger.info(
-                        f"Temporary workspace {self.resolved_host_workspace} cleaned up."
-                    )
+            if run_directory:
+                await self._remove_run_directory(run_directory)
 
             if self.auto_remove:
                 self.container.stop()
                 logger.info(f"Container {self.container.id} stopped.")
 
         return results
+
+    async def _create_run_directory(self) -> str:
+        """
+        Creates the directory in the workspace where the snippets of one call run.
+
+        The workspace itself can't be deleted after a call: it may hold the user's
+        files and the scripts of other calls, and the container has it mounted.
+
+        The container creates and deletes the directory, never the host: a snippet
+        can replace it with a link to anywhere, and its files belong to the
+        container's user.
+
+        Returns:
+            str: The path of the directory inside the container.
+
+        Raises:
+            RuntimeError: If the container can't create the directory.
+        """
+        run_directory = f"{self.container_workspace}/run-{uuid.uuid4().hex}"
+        result = await asyncio.to_thread(
+            self.container.exec_run, ["mkdir", run_directory]
+        )
+        if result.exit_code != 0:
+            raise RuntimeError(f"Failed to create run directory: {result.output!r}")
+        return run_directory
+
+    async def _remove_run_directory(self, run_directory: str) -> None:
+        """Deletes the files of one call, keeping its results if that fails."""
+        try:
+            result = await asyncio.to_thread(
+                self.container.exec_run, ["rm", "-rf", run_directory]
+            )
+            if result.exit_code != 0:
+                raise RuntimeError(result.output)
+        except Exception as e:
+            logger.warning(f"Failed to remove run directory {run_directory}: {e}")
 
     @contextmanager
     def _script_file(self, snippet: CodeSnippet) -> Iterator[str]:
