@@ -13,7 +13,7 @@
 
 from abc import ABC, abstractmethod
 from typing import Any, Dict, List, Union, Callable
-from pydantic import BaseModel, Field, ConfigDict
+from pydantic import BaseModel, Field, ConfigDict, field_serializer
 import logging
 
 logger = logging.getLogger(__name__)
@@ -35,6 +35,11 @@ class PromptTemplateBase(ABC, BaseModel):
     )
 
     model_config = ConfigDict(arbitrary_types_allowed=True)
+
+    @field_serializer("pre_filled_variables")
+    def _resolve_pre_filled_variables(self, _: Dict[str, Any]) -> Dict[str, Any]:
+        """Dump the values that callables return, since functions can't be serialized."""
+        return self.prepare_variables_for_formatting()
 
     @abstractmethod
     def format_prompt(self, **kwargs: Any) -> Union[str, List[Any]]:

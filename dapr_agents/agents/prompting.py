@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import logging
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tuple, Union
 
@@ -35,6 +35,10 @@ def _ensure_jinja_placeholders(text: str) -> str:
     return _JINJA_PLACEHOLDER_PATTERN.sub(r"{{\1}}", text)
 
 
+def _current_date() -> str:
+    return datetime.now().strftime("%B %d, %Y")
+
+
 @dataclass
 class PromptSpec:
     """Declarative description used to build a system prompt."""
@@ -49,9 +53,9 @@ class PromptSpec:
 
     def build_sections(self) -> List[PromptSection]:
         sections: List[PromptSection] = [
-            PromptSection(title="Name", lines=["Your name is {{name}}."]),
-            PromptSection(title="Role", lines=["You are {{role}}."]),
-            PromptSection(title="Goal", lines=["Your goal is {{goal}}."]),
+            PromptSection(title="Name", lines=["Your name is {name}."]),
+            PromptSection(title="Role", lines=["You are {role}."]),
+            PromptSection(title="Goal", lines=["Your goal is {goal}."]),
         ]
 
         if self.instructions:
@@ -70,8 +74,7 @@ class PromptSpec:
         if self.system_prompt:
             return self._apply_template_format(self.system_prompt)
 
-        date_line = datetime.now().strftime("%B %d, %Y")
-        header = f"# Today's date is: {date_line}"
+        header = "# Today's date is: {current_date}"
         rendered_sections: List[str] = []
         for section in self.build_sections():
             rendered = section.render(self.template_format)
@@ -100,7 +103,9 @@ class PromptTemplateFactory:
         extra_sections: Optional[Iterable[PromptSection]] = None,
     ) -> ChatPromptTemplate:
         template_format = template_format or spec.template_format
-        system_message = spec.render_system_prompt()
+        system_message = replace(
+            spec, template_format=template_format
+        ).render_system_prompt()
 
         messages: List[Union[Tuple[str, str], Dict[str, Any], MessagePlaceHolder]] = [
             ("system", system_message)
@@ -122,7 +127,11 @@ class PromptTemplateFactory:
             messages=messages,
             template_format=template_format,
         )
-        template.input_variables = sorted(set(template.input_variables + ["name"]))
+        # A callable, so that an agent that runs for days doesn't keep its start date
+        template.pre_filled_variables = {"current_date": _current_date}
+        template.input_variables = sorted(
+            {*template.input_variables, "name"} - template.pre_filled_variables.keys()
+        )
         return template
 
 
