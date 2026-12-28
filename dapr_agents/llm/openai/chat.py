@@ -29,7 +29,7 @@ from typing import (
 from pydantic import BaseModel, Field, model_validator
 from dapr_agents.llm.chat import ChatClientBase
 from dapr_agents.llm.openai.client.base import OpenAIClientBase
-from dapr_agents.llm.utils import RequestHandler, ResponseHandler
+from dapr_agents.llm.utils import HTTPHelper, RequestHandler, ResponseHandler
 from dapr_agents.prompt.base import PromptTemplateBase
 from dapr_agents.prompt.prompty import Prompty
 from dapr_agents.tool import AgentTool
@@ -178,7 +178,8 @@ class OpenAIChatClient(OpenAIClientBase, ChatClientBase):
             response_format: Pydantic model (or list thereof) for structured output.
             structured_mode: “json” or “function_call” (non-stream only).
             stream:          if True, return an iterator of `LLMChatCandidateChunk`.
-            **kwargs:        any other LLM params (temperature, top_p, stream, etc.).
+            **kwargs:        any other LLM params (temperature, top_p, etc.). `timeout`
+                             overrides the client's timeout for this request.
 
         Returns:
             • `Iterator[LLMChatCandidateChunk]` if streaming
@@ -228,11 +229,16 @@ class OpenAIChatClient(OpenAIClientBase, ChatClientBase):
         # ensure params are JSON-serializable (datetime -> ISO string)
         params = RequestHandler.make_params_json_serializable(params)
 
+        # The SDK rejects a plain dict; a timeout of None is kept, as it disables the limit
+        params.setdefault("timeout", self.timeout)
+        if isinstance(params["timeout"], dict):
+            params["timeout"] = HTTPHelper.configure_timeout(params["timeout"])
+
         # 7) Call API + hand off to ResponseHandler
         try:
             logger.info("Calling OpenAI ChatCompletion...")
             logger.debug(f"ChatCompletion params: {params}")
-            resp = self.client.chat.completions.create(**params, timeout=self.timeout)
+            resp = self.client.chat.completions.create(**params)
             logger.info("ChatCompletion response received.")
             return ResponseHandler.process_response(
                 response=resp,
