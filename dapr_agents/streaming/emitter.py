@@ -56,9 +56,10 @@ def _delta_from(candidate: LLMChatCandidateChunk) -> StreamDelta:
 class StreamEmitter:
     """Wraps an ``StreamListener`` and translates LLM chunks → ``AgentStreamChunk``.
 
-    One emitter per ``call_llm`` activity invocation. Sequencing is
-    monotonic per ``(workflow_instance_id, turn)``; chunk ids are random UUIDs
-    so clients can deduplicate across activity retries.
+    One emitter per activity that emits chunks. Sequencing starts at 1 in each
+    emitter. Chunk ids are derived from ``activity_id``, so they differ between
+    activities, and are the same when Dapr runs an activity again, so clients
+    can deduplicate across activity retries.
     """
 
     def __init__(
@@ -69,6 +70,7 @@ class StreamEmitter:
         workflow_instance_id: str,
         turn: int,
         root_instance_id: str,
+        activity_id: str = "",
         parent_agent: Optional[str] = None,
         parent_instance_id: Optional[str] = None,
         depth: int = 0,
@@ -91,6 +93,7 @@ class StreamEmitter:
         self._wf_id = workflow_instance_id
         self._turn = turn
         self._root = root_instance_id
+        self._activity_id = activity_id
         self._parent_agent = parent_agent
         self._parent_instance_id = parent_instance_id
         self._depth = depth
@@ -275,13 +278,13 @@ class StreamEmitter:
         self._sequence += 1
         envelope = AgentStreamChunk(
             sequence=self._sequence,
-            # Deterministic per (instance, turn, sequence) so a turn that
+            # Deterministic per (instance, activity, turn, sequence) so a turn that
             # re-executes on restart re-emits identical chunk_ids — consumers
             # dedupe on chunk_id (the documented retry-dedup key) instead of
             # seeing a fresh random id for each replayed chunk.
             chunk_id=uuid.uuid5(
                 uuid.NAMESPACE_DNS,
-                f"{self._wf_id}:{self._turn}:{self._sequence}",
+                f"{self._wf_id}:{self._activity_id}:{self._turn}:{self._sequence}",
             ).hex,
             type=chunk_type,
             agent=self._agent,

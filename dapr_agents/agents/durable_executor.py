@@ -383,9 +383,13 @@ class DurableExecutorMixin:
 
         if "stream_context" not in payload:  # scheduled by a run on the old path
             return self._run_asyncio_task(self._consume_executor_legacy(payload))
-        return self._run_asyncio_task(self._consume_executor(payload))
+        return self._run_asyncio_task(
+            self._consume_executor(payload, self._activity_id(ctx))
+        )
 
-    async def _consume_executor(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+    async def _consume_executor(
+        self, payload: Dict[str, Any], activity_id: str = ""
+    ) -> Dict[str, Any]:
         """Consume one executor run; see ``ExecutorRunRecorder`` for the events."""
         instance_id: str = payload["instance_id"]
         task: Optional[str] = payload.get("task")
@@ -395,7 +399,9 @@ class DurableExecutorMixin:
 
         executor = self._bind_executor(instance_id, round_, stream_ctx)
         session_id = payload.get("session_id")
-        emitter = self._executor_stream_emitter(instance_id, round_, stream_ctx)
+        emitter = self._executor_stream_emitter(
+            instance_id, round_, stream_ctx, activity_id
+        )
         observer = self._executor_observer(
             ExecutorRunInfo(
                 agent_name=self.name,
@@ -634,7 +640,11 @@ class DurableExecutorMixin:
         return store
 
     def _executor_stream_emitter(
-        self, instance_id: str, round_: int, stream_ctx: Optional[Dict[str, Any]]
+        self,
+        instance_id: str,
+        round_: int,
+        stream_ctx: Optional[Dict[str, Any]],
+        activity_id: str = "",
     ):
         if not stream_ctx:
             return None
@@ -643,6 +653,7 @@ class DurableExecutorMixin:
             instance_id=instance_id,
             turn=round_ + 1,
             phase=None,
+            activity_id=activity_id,
         )
 
     def _executor_observer(self, info: ExecutorRunInfo) -> ExecutorRunObserver:

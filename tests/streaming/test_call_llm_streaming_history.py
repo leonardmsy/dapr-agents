@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import os
 from datetime import timedelta
+from types import SimpleNamespace
 from typing import Any, Iterable, List, Optional
 from unittest.mock import MagicMock, Mock
 
@@ -371,6 +372,87 @@ class TestAttributionPropagation:
             assert chunk.phase == "planning"
 
 
+def _activity_ctx(
+    task_id: int, execution_id: str = "", workflow_id: str = "wf-1"
+) -> SimpleNamespace:
+    """The parts of the SDK's activity context that identify the activity."""
+    inner = SimpleNamespace(task_execution_id=execution_id)
+    return SimpleNamespace(
+        workflow_id=workflow_id, task_id=task_id, get_inner_context=lambda: inner
+    )
+
+
+class TestChunkIds:
+    """Clients deduplicate on ``chunk_id``, so only a repeated activity may repeat it."""
+
+    def _run_session_activities(self, agent: DurableAgent, *contexts) -> None:
+        """Ask the user, receive the answer, end the session."""
+        ask, receive, finalize = contexts
+        base = {"instance_id": "wf-1", "stream_context": _stream_context()}
+        agent.publish_stream_event(ask, {**base, "event_type": "user_input_requested"})
+        agent.publish_stream_event(
+            receive, {**base, "event_type": "user_input_received"}
+        )
+        agent.finalize_workflow(finalize, {**base, "final_message": None})
+
+    @staticmethod
+    def _chunk_ids(listeners) -> List[str]:
+        return [chunk.chunk_id for listener in listeners for chunk in listener.chunks]
+
+    @pytest.mark.parametrize(
+        "contexts",
+        [
+            pytest.param(
+                [_activity_ctx(4, e) for e in ("e1", "e2", "e3")], id="execution id"
+            ),
+            pytest.param([_activity_ctx(i) for i in (4, 5, 6)], id="task id only"),
+            pytest.param(
+                [_activity_ctx(4, workflow_id=w) for w in ("wf-1:1", "wf-1:2", "wf-1")],
+                id="same task id in child workflows",
+            ),
+        ],
+    )
+    def test_events_of_different_activities_have_different_ids(
+        self, durable_agent, registered_capturing_listener, contexts
+    ) -> None:
+        self._run_session_activities(durable_agent, *contexts)
+        ids = self._chunk_ids(registered_capturing_listener)
+        assert len(ids) == 3
+        assert len(set(ids)) == 3
+
+    def test_llm_calls_in_the_same_turn_have_different_ids(
+        self, durable_agent, registered_capturing_listener, monkeypatch
+    ) -> None:
+        """An orchestrator plans, routes and evaluates in one turn."""
+        for execution_id in ("e1", "e2"):
+            _run_call_llm(
+                durable_agent,
+                monkeypatch,
+                _content_stream(["hi"]),
+                ctx=_activity_ctx(1, execution_id),
+            )
+            durable_agent._forget("wf-1")
+        ids = self._chunk_ids(registered_capturing_listener)
+        assert len(ids) == 6
+        assert len(set(ids)) == 6
+
+    def test_a_retried_activity_repeats_its_ids(
+        self, durable_agent, registered_capturing_listener, monkeypatch
+    ) -> None:
+        """A retry has a new task id and keeps its execution id."""
+        for task_id in (1, 2):
+            _run_call_llm(
+                durable_agent,
+                monkeypatch,
+                _content_stream(["hi"]),
+                ctx=_activity_ctx(task_id, "e1"),
+            )
+            durable_agent._forget("wf-1")  # as after a restart
+        ids = self._chunk_ids(registered_capturing_listener)
+        assert len(ids) == 6
+        assert ids[:3] == ids[3:]
+
+
 class TestIsChunkIterator:
     def test_llm_chat_response_is_not_iterator(self) -> None:
         from dapr_agents.types import LLMChatResponse
@@ -398,6 +480,7 @@ def _run_call_llm(
     response: Any,
     *,
     turn: int = 1,
+    ctx: Any = None,
 ) -> dict:
     """Drive the real ``call_llm`` activity for a streaming session with a given
     provider ``generate`` return value, stubbing the surrounding state I/O.
@@ -413,7 +496,7 @@ def _run_call_llm(
     monkeypatch.setattr(agent.text_formatter, "print_message", lambda *a, **k: None)
     agent.llm.generate = Mock(return_value=response)
     return agent.call_llm(
-        ctx=Mock(),
+        ctx=ctx or Mock(),
         payload={
             "instance_id": "wf-1",
             "turn": turn,
