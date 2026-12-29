@@ -26,7 +26,7 @@ This script runs both sides in the same process for simplicity.
 In production the client call would come from a separate service or dashboard.
 
 Other patterns:
-  - hitl_pubsub.py    — approval round-trip over Dapr pub/sub
+  - hitl_pubsub.py    — approval request over Dapr pub/sub
   - hitl_wf_event.py  — approval round-trip via direct workflow event
 """
 
